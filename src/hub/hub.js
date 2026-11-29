@@ -1,0 +1,1496 @@
+import {
+  CanvasTexture,
+  CircleGeometry,
+  ConeGeometry,
+  CylinderGeometry,
+  Group,
+  InstancedMesh,
+  Matrix4,
+  Mesh,
+  MeshBasicMaterial,
+  MeshStandardMaterial,
+  Object3D,
+  Sprite,
+  SpriteMaterial,
+  SphereGeometry,
+  SRGBColorSpace,
+  Vector3,
+} from 'three'
+import { SPAWN } from '../config.js'
+import { inputState, onKey } from '../input.js'
+import { getYaw, setView, syncYawToPlayer } from '../camera.js'
+import { player, resetPlayer } from '../player.js'
+import { label } from '../propkit.js'
+import { initAudio, installAudioUnlock, isMuted, setFountainDistance, setMood, setMuted, sfx } from './audio.js'
+import { addApron, addHat, removeApron } from './accessories.js'
+import { createCrowd } from './npcs.js'
+import { FOUNTAIN, PLAZA, QUEUE, buildPlaza, slotPos } from './plaza.js'
+import { createParticles } from './particles.js'
+import { createUI } from './ui.js'
+import { CORR, HOLD, KITCHEN, buildStages } from './stages.js'
+import { createCooking } from './cooking.js'
+
+// The hub: plaza + crowd + the whole "join the line -> register" flow, the HUD
+// actions (kill / scare / emoji / shuffle / tomato rain / chaos), shop, rewards,
+// awards and saving. Prices are Wins only (never premium currency).
+const SAVE_KEY = 'cyc_save_v1'
+const SKIP_PRICE = 50
+const SERVE_EVERY = 3.4
+const LINE_TARGET = 13
+const rnd = (a, b) => a + Math.random() * (b - a)
+const pick = (a) => a[Math.floor(Math.random() * a.length)]
+const CANCEL = new Error('cancel')
+
+const SHOP = [
+  { id: 'hat_chef', name: 'Chef Hat', icon: '👨‍🍳', price: 150, desc: 'A crisp white toque.', hat: 'chef' },
+  { id: 'hat_beanie', name: 'Red Beanie', icon: '🧢', price: 120, desc: 'Cosy and stylish.', hat: 'beanie' },
+  { id: 'hat_top', name: 'Top Hat', icon: '🎩', price: 220, desc: 'Very fancy chefs only.', hat: 'tophat' },
+  { id: 'hat_gold', name: 'Golden Toque', icon: '👑', price: 600, desc: 'The shiniest hat in town.', hat: 'golden' },
+  { id: 'skip', name: 'Line Skipper', icon: '⏩', price: 400, desc: 'Skip Line is free forever.' },
+  { id: 'x2', name: '2x Wins', icon: '💰', price: 500, desc: 'Double every Win you earn.' },
+  { id: 'judge', name: 'Judge Pass', icon: '🧑‍⚖️', price: 350, desc: 'Unlocks the Be a Judge button.' },
+  { id: 'chaos', name: 'Chaos Pass', icon: '🔥', price: 450, desc: 'Unlocks the Start Chaos button.' },
+]
+const PLAYTIME = [
+  { t: 30, c: 20 },
+  { t: 90, c: 40 },
+  { t: 180, c: 80 },
+  { t: 300, c: 150 },
+  { t: 600, c: 300 },
+]
+const AWARDS = [
+  { id: 'joined', name: 'Fresh Meat', icon: '🥩', desc: 'Join the line', stat: 'joined', goal: 1, reward: 20 },
+  { id: 'registered', name: 'Contestant!', icon: '🎟️', desc: 'Get registered', stat: 'registered', goal: 1, reward: 50 },
+  { id: 'splats', name: 'Tomato Thrower', icon: '🍅', desc: 'Splat 100 tomatoes', stat: 'splats', goal: 100, reward: 60 },
+  { id: 'scares', name: 'Boo!', icon: '💀', desc: 'Scare the crowd 5 times', stat: 'scares', goal: 5, reward: 40 },
+  { id: 'kills', name: 'Cook Killer', icon: '😈', desc: 'Knock out 10 chefs', stat: 'kills', goal: 10, reward: 60 },
+  { id: 'buys', name: 'Big Spender', icon: '🛍️', desc: 'Buy 3 items', stat: 'buys', goal: 3, reward: 80 },
+  { id: 'coins', name: 'Coin Collector', icon: '🪙', desc: 'Pick up 20 coins', stat: 'coins', goal: 20, reward: 70 },
+  { id: 'shuffles', name: 'Line Shaker', icon: '\u{1F500}', desc: 'Shuffle the line 3 times', stat: 'shuffles', goal: 3, reward: 30 },
+  { id: 'auditions', name: 'Never Give Up', icon: '\u{1F4AA}', desc: 'Attempt 3 auditions', stat: 'auditions', goal: 3, reward: 60 },
+  { id: 'perfects', name: 'Perfectionist', icon: '⭐', desc: 'Get 10 Perfect grades', stat: 'perfects', goal: 10, reward: 70 },
+  { id: 'aprons', name: 'White Apron', icon: '\u{1F94B}', desc: 'Win your white apron', stat: 'aprons', goal: 1, reward: 150 },
+  { id: 'practice', name: 'Practice Makes Perfect', icon: '\u{1F373}', desc: 'Finish 5 practice rounds', stat: 'practice', goal: 5, reward: 50 },
+]
+const PRACTICE_LIST = [
+  ['chop', 'Chop', '\u{1F52A}'],
+  ['pan', 'Pan / Bake', '\u{1F373}'],
+  ['stir', 'Sauce Stir', '\u{1F963}'],
+  ['season', 'Season', '\u{1F9C2}'],
+  ['plate', 'Plate Up', '\u{1F37D}️'],
+]
+const PRACTICE_CAP = 60 // Wins per day from practice
+
+export async function createHub({ scene, camera, renderer, getAvatar }) {
+  // --- save ----------------------------------------------------------------------------
+  let save = { coins: 62, owned: {}, hat: null, daily: 0, stats: {}, awards: {}, contestant: 789, xp: 0, level: 1, apron: false, failStreak: 0, pb: {}, prac: { d: '', earned: 0 } }
+  try {
+    save = { ...save, ...JSON.parse(localStorage.getItem(SAVE_KEY) || '{}') }
+  } catch {}
+  const persist = () => {
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify(save))
+    } catch {}
+  }
+  const stat = (k, n = 1) => {
+    save.stats[k] = (save.stats[k] || 0) + n
+    for (const a of AWARDS) {
+      if (!save.awards[a.id] && (save.stats[a.stat] || 0) >= a.goal) {
+        save.awards[a.id] = true
+        addCoins(a.reward)
+        ui.toast(`🏆 Award unlocked: ${a.name}! +${a.reward}`, 'good')
+        sfx.fanfare()
+      }
+    }
+    persist()
+  }
+
+  // --- systems -------------------------------------------------------------------------------
+  const ui = createUI()
+  const fx = createParticles(scene, renderer)
+  const plaza = buildPlaza(scene, fx)
+  const crowd = createCrowd(scene)
+  const stages = buildStages(scene)
+  installAudioUnlock()
+
+  const addCoins = (n) => {
+    const v = Math.round(n * (save.owned.x2 && n > 0 ? 2 : 1))
+    save.coins += v
+    ui.setCoins(save.coins)
+    persist()
+    return v
+  }
+  const spend = (n) => {
+    if (save.coins < n) {
+      sfx.error()
+      ui.toast('Not enough Wins!', 'bad')
+      return false
+    }
+    save.coins -= n
+    ui.setCoins(save.coins, true)
+    persist()
+    return true
+  }
+  ui.setCoins(save.coins, true)
+
+  // Chef XP: every action earns some, so even a failed audition levels you up.
+  const xpNeed = (lv) => 100 + (lv - 1) * 60
+  function addXp(n) {
+    save.xp += n
+    while (save.xp >= xpNeed(save.level)) {
+      save.xp -= xpNeed(save.level)
+      save.level++
+      ui.toast(`⭐ Chef level ${save.level}!`, 'good')
+      sfx.fanfare()
+    }
+    persist()
+    ui.setXp(save.level, save.xp / xpNeed(save.level))
+  }
+  function recordPb(key, g) {
+    const old = save.pb[key] || 0
+    if (g > old + 0.001) {
+      save.pb[key] = g
+      persist()
+      if (old > 0) ui.toast(`New best ${key.replace('p_', '')}: ${Math.round(g * 100)}%!`, 'good')
+    }
+  }
+  const GRADE = (g) => (g >= 0.9 ? 'PERFECT' : g >= 0.6 ? 'GOOD' : 'OK')
+  function practiceDone(kind, g) {
+    const today = new Date().toDateString()
+    if (save.prac.d !== today) save.prac = { d: today, earned: 0 }
+    const want = g >= 0.9 ? 4 : g >= 0.6 ? 2 : 0
+    const give = Math.max(0, Math.min(want, PRACTICE_CAP - save.prac.earned))
+    save.prac.earned += give
+    const got = give ? addCoins(give) : 0
+    addXp(3)
+    recordPb('p_' + kind, g)
+    stat('practice')
+    sfx.ding()
+    ui.toast(`Practice: ${GRADE(g)}${got ? ' +' + got + ' Wins' : ''} (${save.prac.earned}/${PRACTICE_CAP} today)`, g >= 0.6 ? 'good' : '')
+  }
+
+  // --- floaters (emoji / text above heads) -------------------------------------------------------------
+  const emojiTex = {}
+  const floaters = []
+  function emojiTexture(e) {
+    if (emojiTex[e]) return emojiTex[e]
+    const c = document.createElement('canvas')
+    c.width = c.height = 128
+    const g = c.getContext('2d')
+    g.font = '100px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif'
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    g.fillText(e, 64, 72)
+    const t = new CanvasTexture(c)
+    t.colorSpace = SRGBColorSpace
+    return (emojiTex[e] = t)
+  }
+  function floater(e, x, y, z, size = 1.2, life = 1.8) {
+    const s = new Sprite(new SpriteMaterial({ map: emojiTexture(e), transparent: true, depthWrite: false, fog: false }))
+    s.position.set(x + rnd(-0.2, 0.2), y, z)
+    s.scale.setScalar(0.1)
+    scene.add(s)
+    floaters.push({ s, vy: rnd(1.3, 1.9), t: 0, life, size })
+  }
+
+  // --- crowd + queue ----------------------------------------------------------------------------------
+  const line = [] // { npc } or { player: true }
+  const receptionist = crowd.spawn({ name: null, x: 0, z: QUEUE.boothZ - 0.45, yaw: 0, look: { hair: '#f0e4ee', top: '#16255a', skin: '#f6d5b8', noAcc: true, style: 'long', coat: false, apron: false, mouth: 'smile' } })
+  receptionist.group.position.y = 0.6
+  const FACE_BOOTH = Math.PI
+  for (let i = 0; i < LINE_TARGET - 1; i++) {
+    const p = slotPos(i)
+    const n = crowd.spawn({ name: crowd.nextName(), x: p.x + rnd(-0.1, 0.1), z: p.z, yaw: FACE_BOOTH })
+    n.faceYaw = FACE_BOOTH
+    line.push({ npc: n })
+  }
+  for (let i = 0; i < 12; i++) {
+    for (let k = 0; k < 20; k++) {
+      const x = rnd(PLAZA.minX + 6, PLAZA.maxX - 6)
+      const z = rnd(-10, 36)
+      if (Math.hypot(x - FOUNTAIN.x, z - FOUNTAIN.z) < 8) continue
+      const n = crowd.spawn({ name: crowd.nextName(), x, z, yaw: rnd(0, 6.28) })
+      crowd.addWanderer(n)
+      break
+    }
+  }
+
+  let callNum = save.contestant
+  plaza.callNo.set(callNum)
+  let serveT = 0
+  let mode = 'free' // free | queue | register | enter
+  let joinCooldown = 0
+  let regToken = 0
+  let qFree = false // in line but roaming: the place is held
+  let qForced = false // called back to the carpet at #3
+
+  const playerIdx = () => line.findIndex((e) => e.player)
+  const inLane = (x, z) => Math.abs(x) < 1.3 && z < -3.2
+
+  function routeNpc(n, i) {
+    const s = slotPos(i)
+    if (n.slotIdx === i && (n.path.length || Math.hypot(n.x - s.x, n.z - s.z) < 0.05)) return
+    n.slotIdx = i
+    if (!inLane(n.x, n.z) && n.z > -6) {
+      n.walkTo(0, -2.8, { speed: 3.8 })
+      n.walkTo(s.x, s.z, { speed: 3.8, face: FACE_BOOTH, append: true })
+    } else n.walkTo(s.x, s.z, { speed: 3.4, face: FACE_BOOTH })
+  }
+
+  function refill() {
+    while (line.length < LINE_TARGET) {
+      const side = Math.random() < 0.5 ? -1 : 1
+      const n = crowd.spawn({ name: crowd.nextName(), x: side * rnd(7, 12) + (side < 0 ? -8 : 0), z: rnd(-4, 0), yaw: 0 })
+      line.push({ npc: n })
+      sfx.advance()
+    }
+  }
+
+  function serveFront() {
+    const e = line[0]
+    if (!e?.npc) return
+    line.shift()
+    const n = e.npc
+    callNum++
+    plaza.callNo.set(callNum)
+    sfx.ding()
+    n.walkTo(-6.4, -33.3, { speed: 3.4 })
+    n.walkTo(QUEUE.door.x, -40.3, {
+      speed: 3.4,
+      append: true,
+      then: (m) => {
+        fx.poof(m.x, 1, m.z + 0.5, { count: 8, color: '#fff2c8', size: 0.8 })
+        crowd.remove(m)
+      },
+    })
+    refill()
+  }
+
+  // --- player in the line ---------------------------------------------------------------------------------
+  const drive = { path: [], idx: -1 }
+  const PLAYER_SPEED = 5.4
+  function drivePlayer(dt) {
+    const idx = playerIdx()
+    if (idx < 0) return
+    const s = slotPos(idx)
+    if (drive.idx !== idx) {
+      drive.idx = idx
+      const p = player.position
+      drive.path = !inLane(p.x, p.z) && p.z > -6 ? [{ x: 0, z: -2.8 }, s] : [s]
+    } else drive.path[drive.path.length - 1] = s
+    const p = player.position
+    let vx = 0
+    let vz = 0
+    let face = player.facing
+    if (drive.path.length) {
+      const tg = drive.path[0]
+      const dx = tg.x - p.x
+      const dz = tg.z - p.z
+      const d = Math.hypot(dx, dz)
+      const step = PLAYER_SPEED * dt
+      if (d <= step) {
+        resetPlayer({ x: tg.x, y: SPAWN.y, z: tg.z }, d > 0.001 && drive.path.length > 1 ? Math.atan2(dx, dz) : FACE_BOOTH)
+        if (drive.path.length > 1) drive.path.shift()
+        else drive.path[0] = tg
+        if (drive.path.length === 1 && d <= step) face = FACE_BOOTH
+      } else {
+        vx = (dx / d) * PLAYER_SPEED
+        vz = (dz / d) * PLAYER_SPEED
+        face = Math.atan2(dx, dz)
+        resetPlayer({ x: p.x + (dx / d) * step, y: SPAWN.y, z: p.z + (dz / d) * step }, face)
+      }
+    }
+    player.velocity.x = vx
+    player.velocity.z = vz
+    const atSlot = Math.hypot(p.x - s.x, p.z - s.z) < 0.08
+    if (atSlot) player.facing += (Math.atan2(Math.sin(FACE_BOOTH - player.facing), Math.cos(FACE_BOOTH - player.facing))) * Math.min(1, dt * 8)
+    return atSlot
+  }
+
+  function joinLine(front = false) {
+    if (mode !== 'free') return
+    mode = 'queue'
+    player.locked = true
+    qFree = false
+    qForced = false
+    drive.idx = -1
+    if (front) line.unshift({ player: true })
+    else line.push({ player: true })
+    stat('joined')
+    sfx.join()
+    ui.toast('You joined the line!', 'good')
+    fx.sparkle(player.position.x, 1.2, player.position.z, { count: 14 })
+    setView(0, 0.46, 11.5)
+    refreshLineUI()
+  }
+
+  function leaveLine(teleport = true) {
+    const i = playerIdx()
+    if (i >= 0) line.splice(i, 1)
+    if (teleport) {
+      resetPlayer({ x: 0, y: SPAWN.y, z: -0.4 }, 0)
+      syncYawToPlayer()
+    }
+    player.locked = false
+    mode = 'free'
+    joinCooldown = 4
+    refreshLineUI()
+    refill()
+  }
+
+  function refreshLineUI() {
+    const i = playerIdx()
+    ui.setLine(mode === 'queue' && i >= 0, i + 1, save.owned.skip ? 0 : SKIP_PRICE)
+  }
+
+  // --- registration scene ----------------------------------------------------------------------------------
+  let pendingPick = null
+  const wait = (ms, tok) => new Promise((r) => setTimeout(r, ms)).then(() => {
+    if (tok !== regToken) throw CANCEL
+  })
+  async function say(text, tok, speed = 32) {
+    for (let i = 1; i <= text.length; i++) {
+      ui.speech.text(text.slice(0, i))
+      if (i % 2 === 0) sfx.type()
+      await wait(speed, tok)
+    }
+  }
+  function ask(question, options, seconds, tok) {
+    return new Promise((resolve, reject) => {
+      let left = seconds
+      const done = (i) => {
+        clearInterval(iv)
+        pendingPick = null
+        ui.speech.clearOptions()
+        resolve(i)
+      }
+      pendingPick = done
+      ui.speech.options(options, (i) => {
+        sfx.click()
+        done(i)
+      })
+      const iv = setInterval(() => {
+        if (tok !== regToken) {
+          clearInterval(iv)
+          pendingPick = null
+          return reject(CANCEL)
+        }
+        left -= 0.1
+        ui.speech.text(`${question} (${Math.max(0, left).toFixed(1)}s)`)
+        if (left <= 0) {
+          sfx.error()
+          done(Math.floor(Math.random() * options.length))
+        }
+      }, 100)
+      ui.speech.text(`${question} (${seconds.toFixed(1)}s)`)
+    })
+  }
+
+  const showLine = (v) => line.forEach((e) => e.npc && (e.npc.group.visible = v))
+  async function registration() {
+    const tok = ++regToken
+    mode = 'register'
+    ui.setLine(false)
+    ui.setPrompt(false)
+    setView(0, 0.14, 4.6)
+    ui.speech.show(true)
+    showLine(false)
+    try {
+      await wait(500, tok)
+      await say('Welcome to Next Chef Studios!', tok)
+      await wait(700, tok)
+      const answers = ['My grandma', 'The internet', 'Nobody. Sadly.']
+      const reactions = ["Aww, grandma's recipes. A classic!", 'The internet? Bold. Very bold.', "Nobody? Sadly... let's fix that!"]
+      ui.speech.text('')
+      const pick_ = await ask('Who taught you to cook?', answers, 8, tok)
+      await say(reactions[pick_], tok)
+      await wait(900, tok)
+      const no = save.contestant
+      save.contestant++
+      persist()
+      await say(`You're contestant #${no}. Good luck in there!`, tok)
+      sfx.ding()
+      await wait(1300, tok)
+      await say("Number's on your sticker. Next!", tok, 26)
+      await wait(700, tok)
+      ui.speech.show(false)
+      showLine(true)
+      stat('registered')
+      const bonus = addCoins(50)
+      ui.toast(`Registered! +${bonus} Wins`, 'good')
+      fx.confetti(player.position.x, 2.2, player.position.z, 90)
+      sfx.fanfare()
+      sfx.confetti()
+      // walk to the studio door
+      mode = 'enter'
+      drive.walk = [{ x: -6.4, z: -33.3 }, { x: QUEUE.door.x, z: -40.0 }]
+      line.shift()
+      refill()
+      setView(Math.PI * 0.75, 0.3, 8)
+      await wait(2800, tok)
+      if (save.apron) comingSoon()
+      else enterHolding(tok)
+    } catch (e) {
+      if (e !== CANCEL) throw e
+    }
+  }
+
+  function comingSoon() {
+    ui.fade(true, `<h1 class="o">MAIN COMPETITION</h1><p>You already wear the white apron!</p><p>The escalating rounds and off-site challenges are coming soon.</p><button class="btn o" id="back-hub" style="background:linear-gradient(#a6ff2e,#52d400)">Return to Hub</button>`)
+    document.getElementById('back-hub').onclick = () => {
+      sfx.click()
+      toPlaza()
+    }
+  }
+
+  function endPhase(tok, no) {
+    if (tok !== regToken) return
+    ui.fade(true, `<h1 class="o">You're in, contestant #${no}!</h1><p>The audition kitchen opens in the next phase.</p><button class="btn o" id="back-hub" style="background:linear-gradient(#a6ff2e,#52d400)">Back to the plaza</button>`)
+    document.getElementById('back-hub').onclick = () => {
+      sfx.click()
+      ui.fade(false)
+      regToken++
+      drive.walk = null
+      player.locked = false
+      resetPlayer(SPAWN, Math.PI)
+      syncYawToPlayer()
+      setView(0, 0.42, 11)
+      mode = 'free'
+      joinCooldown = 6
+    }
+  }
+
+  // --- tomato rain --------------------------------------------------------------------------------------------
+  const MAXT = 220
+  const tomBody = new InstancedMesh(new SphereGeometry(0.3, 12, 9), new MeshStandardMaterial({ color: '#e0242c', roughness: 0.3 }), MAXT)
+  const tomLeaf = new InstancedMesh(new ConeGeometry(0.2, 0.14, 5), new MeshStandardMaterial({ color: '#3fbf4a', roughness: 0.7 }), MAXT)
+  for (const m of [tomBody, tomLeaf]) {
+    m.frustumCulled = false
+    m.castShadow = true
+    scene.add(m)
+  }
+  const tom = Array.from({ length: MAXT }, () => ({ on: false, x: 0, y: 0, z: 0, vy: 0, rx: 0, rz: 0, sp: 0 }))
+  const dummy = new Object3D()
+  const hide = new Matrix4().makeScale(0, 0, 0)
+  for (let i = 0; i < MAXT; i++) {
+    tomBody.setMatrixAt(i, hide)
+    tomLeaf.setMatrixAt(i, hide)
+  }
+  const decals = []
+  const decalMat = new MeshBasicMaterial({ color: '#b3141e', transparent: true, opacity: 0.8, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 })
+  const decalGeo = new CircleGeometry(1, 10)
+  let rainT = 0
+  let rainRate = 38
+  let splatSfxT = 0
+  function startRain(sec = 5, rate = 38) {
+    rainT = Math.max(rainT, sec)
+    rainRate = rate
+    sfx.whoosh()
+  }
+  let rainAcc = 0
+  function updateTomatoes(dt) {
+    if (rainT > 0) {
+      rainT -= dt
+      rainAcc += dt * rainRate
+      while (rainAcc > 1) {
+        rainAcc--
+        const t = tom.find((q) => !q.on)
+        if (!t) break
+        const a = rnd(0, 6.28)
+        const r = Math.sqrt(Math.random()) * 17
+        Object.assign(t, { on: true, x: player.position.x + Math.cos(a) * r, z: player.position.z + Math.sin(a) * r, y: rnd(22, 34), vy: -rnd(8, 14), rx: rnd(0, 6), rz: rnd(0, 6), sp: rnd(-6, 6) })
+        if (mode === 'free' || mode === 'queue') {
+          t.x = Math.max(PLAZA.minX + 1, Math.min(PLAZA.maxX - 1, t.x))
+          t.z = Math.max(PLAZA.minZ + 1, Math.min(PLAZA.maxZ - 1, t.z))
+        }
+      }
+    }
+    splatSfxT -= dt
+    for (let i = 0; i < MAXT; i++) {
+      const t = tom[i]
+      if (!t.on) continue
+      t.vy -= 9 * dt
+      t.y += t.vy * dt
+      t.rx += t.sp * dt
+      if (t.y <= 0.3) {
+        t.on = false
+        tomBody.setMatrixAt(i, hide)
+        tomLeaf.setMatrixAt(i, hide)
+        fx.splat(t.x, 0.15, t.z)
+        stat('splats')
+        if (splatSfxT <= 0) {
+          sfx.splat()
+          splatSfxT = 0.07
+        }
+        const d = new Mesh(decalGeo, decalMat.clone())
+        d.rotation.x = -Math.PI / 2
+        d.position.set(t.x, 0.035 + Math.random() * 0.01, t.z)
+        d.scale.setScalar(rnd(0.5, 0.95))
+        d.userData.life = 6
+        scene.add(d)
+        decals.push(d)
+        if (decals.length > 70) {
+          const o = decals.shift()
+          scene.remove(o)
+          o.material.dispose()
+        }
+        for (const n of crowd.all) {
+          if (n.name && !n.down && Math.hypot(n.x - t.x, n.z - t.z) < 0.9) n.scare(0.7)
+        }
+        continue
+      }
+      dummy.position.set(t.x, t.y, t.z)
+      dummy.rotation.set(t.rx, 0, t.rz)
+      dummy.scale.setScalar(1)
+      dummy.updateMatrix()
+      tomBody.setMatrixAt(i, dummy.matrix)
+      dummy.position.y += 0.27
+      dummy.updateMatrix()
+      tomLeaf.setMatrixAt(i, dummy.matrix)
+    }
+    tomBody.instanceMatrix.needsUpdate = tomLeaf.instanceMatrix.needsUpdate = true
+    for (let i = decals.length - 1; i >= 0; i--) {
+      const d = decals[i]
+      d.userData.life -= dt
+      d.material.opacity = Math.min(0.8, d.userData.life / 2)
+      if (d.userData.life <= 0) {
+        scene.remove(d)
+        d.material.dispose()
+        decals.splice(i, 1)
+      }
+    }
+  }
+
+
+
+  // --- z-fighting guard: decal-like meshes (signs, posters, carpets, rings) are pulled toward the camera ---
+  scene.traverse((o) => {
+    if (!o.isMesh || !o.geometry || Array.isArray(o.material)) return
+    const t = o.geometry.type
+    const gp = o.geometry.parameters || {}
+    const small = Math.max(gp.width || 0, gp.height || 0, gp.outerRadius || 0, gp.radius || 0) < 30
+    const thinBox = t === 'BoxGeometry' && Math.min(gp.width, gp.height, gp.depth) <= 0.2 && o.geometry.parameters.height <= 0.2
+    if (((t === 'PlaneGeometry' || t === 'RingGeometry' || t === 'CircleGeometry') && small) || thinBox) {
+      o.material.polygonOffset = true
+      o.material.polygonOffsetFactor = -2
+      o.material.polygonOffsetUnits = -2
+    }
+  })
+  // --- phases 2-5: holding room, backstage walk, kitchen, judging -----------------------------------------
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const fmtT = (s) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`
+  let holdT = 300
+  let called = false
+  let doorOpen = 0
+  let holdNpcs = []
+  let walker = null
+  let lastDt = 0.016
+  const cam = { mode: null, t: 0 }
+  const tele = (x, y, z, face) => {
+    resetPlayer({ x, y, z }, face)
+    syncYawToPlayer()
+  }
+  const walkPlayer = (path, speed) => new Promise((res) => (walker = { path: [...path], speed, res }))
+  async function fadeTo(fn) {
+    ui.fade(true, '')
+    await sleep(650)
+    await fn()
+    await sleep(150)
+    ui.fade(false)
+    await sleep(450)
+  }
+  function marker(text, x, y, z) {
+    const g = new Group()
+    g.position.set(x, y, z)
+    const tag = label(text, 0.9, { color: '#ffffff', outline: '#10101a', font: '700 64px Fredoka, "Arial Black", sans-serif', outlineWidth: 14, pad: 14 })
+    tag.position.y = 0.9
+    const cone = new Mesh(new ConeGeometry(0.35, 0.7, 4), new MeshBasicMaterial({ color: '#ffd23a' }))
+    cone.rotation.x = Math.PI
+    g.add(tag, cone)
+    scene.add(g)
+    return { remove: () => scene.remove(g), update: (t) => (cone.position.y = Math.sin(t * 4) * 0.15) }
+  }
+  function setTimerTag(n) {
+    const sec = Math.ceil(n.timer)
+    if (n.ttSec === sec) return
+    n.ttSec = sec
+    if (n.tt) n.group.remove(n.tt)
+    n.tt = label(fmtT(sec), 0.32, { color: '#ffffff', outline: '#10101a', font: '600 48px Fredoka, "Arial Black", sans-serif', outlineWidth: 10, pad: 10 })
+    n.tt.position.y = 2.95
+    n.group.add(n.tt)
+  }
+
+  let guess = null // the holding-room mystery-ingredient vote
+  let ready = false
+  const cooking = createCooking({
+    ui, sfx, fx, stages, crowd, ox0: 0,
+    releasePlayer: () => (player.locked = false),
+    lockPlayer: () => (player.locked = true),
+    teleport: tele, setView, fadeTo,
+    owned: (id) => !!save.owned[id],
+    spend, addCoins, stat, floater,
+    playerPos: () => player.renderPosition,
+    marker,
+    finish: (r) => endCooking(r),
+    assist: () => Math.min(3, save.failStreak || 0),
+    xp: addXp,
+    pb: recordPb,
+    practiceDone,
+    onReveal: (m) => {
+      ui.vote(false)
+      if (!guess) return
+      if (guess === m) {
+        const v = addCoins(30)
+        sfx.coin()
+        ui.toast(`You guessed the mystery ingredient! +${v} Wins`, 'good')
+      } else ui.toast(`You guessed ${guess} - it was ${m}!`)
+      guess = null
+    },
+  })
+
+  async function enterHolding(tok) {
+    ui.fade(true, '')
+    await sleep(700)
+    if (tok !== regToken) return
+    mode = 'holding'
+    player.locked = false
+    drive.walk = null
+    tele(HOLD.spawn.x, SPAWN.y, HOLD.spawn.z, Math.PI)
+    setView(0, 0.4, 9)
+    holdT = 300
+    called = false
+    doorOpen = 0
+    stages.hold.setDoor(0)
+    stages.hold.board.set(callNum, '')
+    for (const n of holdNpcs) crowd.remove(n)
+    holdNpcs = []
+    const aisles = [-5, 5, -17, 17]
+    for (let i = 0; i < 9; i++) {
+      const ax = HOLD.ox + aisles[i % 4]
+      const n = crowd.spawn({ name: crowd.nextName(), x: ax, z: rnd(-11, 11), yaw: rnd(0, 6.28) })
+      n.timer = rnd(25, 270)
+      n.aisle = ax
+      n.wait = rnd(0, 3)
+      holdNpcs.push(n)
+      setTimerTag(n)
+    }
+    ui.fade(false)
+    ui.holdShow(true)
+    ui.setLine(false)
+    ui.caption("Welcome to the holding room! Grab a seat - we'll call your number.", 6000)
+    // "Guess the Mystery Ingredient": a right guess pays a bonus at the reveal.
+    ready = false
+    guess = null
+    const real = cooking.rollMystery()
+    const opts = [real, ...cooking.MYSTERY.filter((n) => n !== real).sort(() => Math.random() - 0.5).slice(0, 3)].sort(() => Math.random() - 0.5)
+    ui.vote(true, opts, (n) => {
+      guess = n
+      sfx.pop()
+      ui.toast(`You guessed ${n}! We'll see at the reveal`)
+    })
+    ui.toast('Practice any minigame while you wait!')
+  }
+
+  function holdUpdate(dt, t) {
+    stages.hold.update(t)
+    if (!called) {
+      holdT -= dt
+      $('hold-label').textContent = 'Until Your Audition ' + fmtT(holdT)
+      $('bigtimer').textContent = fmtT(holdT)
+    }
+    for (const n of holdNpcs) {
+      if (n.leaving) continue
+      n.timer -= dt
+      setTimerTag(n)
+      if (!n.path.length && !n.down) {
+        n.wait -= dt
+        if (n.wait < 0) {
+          n.wait = rnd(2, 6)
+          n.walkTo(n.aisle, rnd(-11, 11), { speed: 2 })
+        }
+      }
+      if (n.timer <= 0) {
+        n.leaving = true
+        callNum++
+        stages.hold.board.set(callNum, n.name)
+        sfx.ding()
+        n.walkTo(n.aisle, -12, { speed: 3 })
+        n.walkTo(HOLD.door.x, HOLD.door.z + 1.2, { speed: 3, append: true, then: (m) => { fx.poof(m.x, 1, m.z, { count: 6 }); holdNpcs.splice(holdNpcs.indexOf(m), 1); crowd.remove(m) } })
+      }
+    }
+    if (holdT <= 0 && !called) {
+      called = true
+      const no = save.contestant - 1
+      stages.hold.board.set(no, 'YOU')
+      ui.callBanner(`NOW CALLING  #${no}`, 5000)
+      ui.caption('Your audition is up! Head to the kitchen.', 7000)
+      sfx.fanfare()
+      $('hold-label').textContent = 'Head through the door!'
+    }
+    if (called) {
+      doorOpen = Math.min(1, doorOpen + dt * 0.8)
+      stages.hold.setDoor(doorOpen)
+      if (Math.hypot(player.position.x - HOLD.door.x, player.position.z - HOLD.door.z) < 3.4 && mode === 'holding') cutscene()
+    }
+  }
+
+  async function cutscene() {
+    const tok = ++regToken
+    mode = 'cutscene'
+    player.locked = true
+    ui.vote(false)
+    ui.holdShow(false)
+    ui.caption('')
+    ui.fade(true, '')
+    await sleep(700)
+    for (const n of holdNpcs) crowd.remove(n)
+    holdNpcs = []
+    tele(CORR.start.x, SPAWN.y, CORR.start.z, Math.PI)
+    stages.corr.setDoor(0)
+    cam.mode = 'follow'
+    ui.fade(false)
+    ui.caption('BACKSTAGE', 3500)
+    await walkPlayer([{ x: CORR.end.x, z: CORR.end.z + 3 }], 3.3)
+    if (tok !== regToken) return
+    ui.caption('Take a deep breath, chef...', 3000)
+    for (let i = 0; i <= 20; i++) {
+      stages.corr.setDoor(i / 20)
+      await sleep(55)
+    }
+    sfx.whoosh()
+    await sleep(500)
+    ui.fade(true, '')
+    await sleep(700)
+    if (tok !== regToken) return
+    ui.caption('')
+    tele(KITCHEN.start.x, SPAWN.y, KITCHEN.start.z, Math.PI)
+    cam.mode = 'sweep'
+    cam.t = 0
+    ui.fade(false)
+    fx.confetti(KITCHEN.ox, 5, 4, 110)
+    sfx.fanfare()
+    sfx.confetti()
+    ui.caption('STAGE 1 - Welcome to the kitchen, chef!', 5000)
+    await sleep(6500)
+    if (tok !== regToken) return
+    cam.mode = null
+    setView(0, 0.38, 11)
+    mode = 'cook'
+    player.locked = false
+    cooking.start()
+  }
+
+  function endCooking(r) {
+    cooking.stop()
+    mode = 'finished'
+    player.locked = true
+    stat('auditions')
+    addXp(r.pass ? 80 : 25 + Math.round(r.score * 30))
+    if (r.pass) {
+      save.apron = true
+      save.failStreak = 0
+      stat('aprons')
+      applyCosmetics(getAvatar())
+      sfx.fanfare()
+    } else save.failStreak = (save.failStreak || 0) + 1
+    persist()
+    const pct = (v) => Math.round(v * 100)
+    const bar = (name, v) => `<div class="rb"><span>${name}</span><div class="bar"><i style="width:${pct(v)}%"></i></div><b>${pct(v)}%</b></div>`
+    const rows = r.board
+      .slice()
+      .sort((a, b) => (a.you ? -1 : b.you ? 1 : 0) || b.score - a.score)
+      .map((e, k) => `<div class="rr ${e.you ? 'me' : ''}"><span>${k + 1}</span><span>${e.name}${e.npc ? ' <small>NPC</small>' : ''}</span><b>${pct(e.score)}%</b></div>`)
+      .join('')
+    const weakPct = pct(r.q[r.weak])
+    const title = r.pass ? 'WHITE APRON!' : r.closeCall ? 'SO CLOSE!' : 'NOT TODAY'
+    const assist = !r.pass ? `<div class="chip">Comeback assist active: bigger green zones + extra cooking time next try</div>` : ''
+    const html = `<div class="res">
+      <h1 class="o ${r.pass ? 'pass' : 'fail'}">${title}</h1>
+      <p class="sub">${r.pass ? 'You ranked in the top half of the real chefs. Your white apron is yours for good!' : r.closeCall ? 'You just missed the cut. Close call bonus earned!' : 'Every try pays: Wins, XP and a tip are yours.'}</p>
+      <div class="cols">
+        <div class="col">
+          ${bar('Mystery ingredient', r.cats.mystery)}${bar('Technique', r.cats.technique)}${bar('Presentation + speed', r.cats.presentation)}
+          <div class="steps4">${['chop', 'cook', 'season', 'plate'].map((k) => `<span class="${r.q[k] >= 0.9 ? 'g' : r.q[k] >= 0.6 ? 'y' : 'r'}">${k} ${pct(r.q[k])}%</span>`).join('')}</div>
+          <div class="tip">\u{1F4A1} <b>Judge tip (${r.tip[0]} ${weakPct}%):</b> ${r.tip[1]}</div>
+          ${assist}
+        </div>
+        <div class="col">
+          <div class="board"><div class="rr head"><span>#</span><span>Chef</span><b>Score</b></div>${rows}</div>
+          <p class="rule">Pass: top half of the real chefs (NPCs rank below) and at least 50%.</p>
+        </div>
+      </div>
+      <div class="pay"><span>+${r.coins} Wins</span><span>+${r.pass ? 80 : 25 + Math.round(r.score * 30)} XP</span>${r.perfects ? `<span>${r.perfects} Perfect${r.perfects > 1 ? 's' : ''}</span>` : ''}</div>
+      <div class="btns">
+        ${r.pass ? '' : '<button class="btn o gr" id="res-again">▶ Try Again</button>'}
+        ${r.pass && r.weak ? '' : `<button class="btn o bl" id="res-prac">\u{1F373} Practise ${r.tip[0]}</button>`}
+        <button class="btn o" id="res-back" style="background:linear-gradient(#8a93c9,#5b64a0)">Back to the plaza</button>
+      </div>
+    </div>`
+    ui.fade(true, html)
+    if (r.pass) {
+      fx.confetti(player.position.x, 2.5, player.position.z, 120)
+      sfx.confetti()
+    }
+    const again = () => {
+      sfx.click()
+      toPlaza()
+      tele(QUEUE.entrance.x, SPAWN.y, QUEUE.entrance.z + 0.8, Math.PI)
+      joinCooldown = 0
+      joinLine()
+    }
+    const g = (id) => document.getElementById(id)
+    if (g('res-again')) g('res-again').onclick = again
+    if (g('res-prac')) {
+      g('res-prac').onclick = () => {
+        sfx.click()
+        toPlaza()
+        cooking.practice(r.tip[2])
+      }
+    }
+    g('res-back').onclick = () => {
+      sfx.click()
+      toPlaza()
+    }
+  }
+
+  function toPlaza() {
+    regToken++
+    showLine(true)
+    cooking.stop()
+    for (const n of holdNpcs) crowd.remove(n)
+    holdNpcs = []
+    ui.holdShow(false)
+    ui.caption('')
+    ui.speech.show(false)
+    ui.fade(false)
+    ui.stage(false)
+    ui.basket(null)
+    ui.actShow(false)
+    ui.subtitle('', '')
+    ui.dark(0)
+    cam.mode = null
+    walker = null
+    drive.walk = null
+    const pi = playerIdx()
+    if (pi >= 0) line.splice(pi, 1)
+    player.locked = false
+    tele(SPAWN.x, SPAWN.y, SPAWN.z, Math.PI)
+    setView(0, 0.42, 11)
+    mode = 'free'
+    joinCooldown = 5
+    refreshLineUI()
+    refill()
+  }
+
+  function throwT() {
+    if (cooking.phase !== 'wait') return
+    const p = player.renderPosition
+    const x = p.x + rnd(-4, 5)
+    const z = p.z + rnd(-6, 4)
+    fx.splat(x, p.y + 1, z)
+    sfx.splat()
+    stat('splats')
+    floater('🍅', x, p.y + 2.5, z, 1.2, 1)
+  }
+  function cheer() {
+    if (cooking.phase !== 'wait') return
+    const p = player.renderPosition
+    fx.confetti(p.x, p.y + 2.5, p.z, 40)
+    sfx.confetti()
+    floater('🎉', p.x, p.y + 3, p.z, 1.6, 1.6)
+  }
+  onKey('KeyT', throwT)
+  onKey('KeyG', cheer)
+
+  // --- HUD actions ----------------------------------------------------------------------------------------------------
+  const named = () => crowd.all.filter((n) => n.name)
+  function killAll() {
+    sfx.kill()
+    named().forEach((n, i) =>
+      setTimeout(() => {
+        if (n.topple()) {
+          fx.poof(n.x, 0.8, n.z, { count: 6, color: '#ffffff', speed: 1.8 })
+          if (i % 3 === 0) floater('💫', n.x, 2.3, n.z, 1.1, 1.5)
+          stat('kills')
+        }
+      }, i * 45),
+    )
+    ui.toast('Everyone is out cold! 😈')
+  }
+  function scareAll() {
+    for (let i = 0; i < 3; i++) setTimeout(() => sfx.squeak(), i * 140)
+    for (const n of named()) {
+      n.scare(2.8)
+      floater('😱', n.x, 2.7, n.z, 1.2, 1.6)
+      if (n.wander) {
+        const a = rnd(0, 6.28)
+        n.walkTo(Math.max(PLAZA.minX + 3, Math.min(PLAZA.maxX - 3, n.x + Math.cos(a) * 9)), Math.max(-2, Math.min(PLAZA.maxZ - 3, n.z + Math.sin(a) * 9)), { speed: 6.5 })
+      }
+    }
+    stat('scares')
+    ui.toast('Boo! 💀')
+  }
+  let emojiCd = 0
+  const EMOJIS = ['😀', '😂', '😎', '🤩', '😍', '🥳', '🤯', '😭', '🔥', '❤️', '👍', '🍳', '🤤', '😱']
+  function emoji() {
+    if (emojiCd > 0) return
+    emojiCd = 0.25
+    sfx.pop()
+    floater(pick(EMOJIS), player.renderPosition.x, 2.9, player.renderPosition.z, 1.6, 2)
+  }
+  function shuffle() {
+    sfx.whoosh()
+    for (let i = line.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[line[i], line[j]] = [line[j], line[i]]
+    }
+    for (const e of line) if (e.npc) fx.poof(e.npc.x, 1, e.npc.z, { count: 5, color: '#cfe8ff', size: 0.7 })
+    stat('shuffles')
+    const i = playerIdx()
+    ui.toast(i >= 0 ? `Line shuffled! You are now #${i + 1}` : 'Line shuffled! 🔀')
+    refreshLineUI()
+  }
+  let chaosT = 0
+  function startChaos() {
+    if (chaosT > 0) return
+    chaosT = 12
+    ui.chaos(true)
+    setMood('chaos')
+    sfx.chaos()
+    startRain(12, 70)
+    scareAll()
+    ui.toast('🔥 CHAOS! 🔥', 'bad')
+  }
+  let judge = false
+  let judgeTag = null
+  function toggleJudge() {
+    judge = !judge
+    if (judge && !judgeTag) {
+      judgeTag = label('⚖ JUDGE', 0.55, { color: '#ffe27a', outline: '#3a1a00', font: '700 64px Fredoka, "Arial Black", sans-serif', outlineWidth: 14, pad: 14 })
+      judgeTag.position.y = 2.7
+    }
+    if (judge) scene.add(judgeTag)
+    else if (judgeTag) scene.remove(judgeTag)
+    sfx.fanfare()
+    ui.toast(judge ? 'You are now a Judge! 🧑‍⚖️' : 'Judge mode off')
+  }
+
+  function gated(id, run, nameForToast) {
+    if (save.owned[id]) return run()
+    const price = SHOP.find((s) => s.id === id).price
+    const prev = ui.panelOpen()
+    if (prev) return
+    const body = document.createElement('div')
+    body.style.gridColumn = '1 / -1'
+    body.innerHTML = `<div class="card"><div class="ci">${SHOP.find((s) => s.id === id).icon}</div><div class="cn o">${nameForToast}</div><div class="cd">Unlock it with Wins!</div><div class="price o"><i class="coin"></i><b>${price}</b></div><button class="alt">Buy</button></div>`
+    const p = ui.panel(nameForToast, body)
+    body.querySelector('button').onclick = () => {
+      if (buy(id)) {
+        p.close()
+        run()
+      }
+    }
+  }
+
+  // --- shop / rewards / awards -----------------------------------------------------------------------------
+  function buy(id) {
+    const it = SHOP.find((s) => s.id === id)
+    if (save.owned[id]) return true
+    if (!spend(it.price)) return false
+    save.owned[id] = true
+    stat('buys')
+    sfx.buy()
+    fx.sparkle(player.renderPosition.x, 1.4, player.renderPosition.z, { count: 20 })
+    ui.toast(`Bought ${it.name}!`, 'good')
+    if (it.hat) equip(it)
+    updatePrices()
+    return true
+  }
+  function equip(it) {
+    save.hat = it ? it.id : null
+    applyCosmetics(getAvatar())
+    persist()
+  }
+  function applyCosmetics(avatar) {
+    if (!avatar) return
+    const it = SHOP.find((s) => s.id === save.hat)
+    addHat(avatar, it?.hat ?? null, '#e63946')
+    if (save.apron) addApron(avatar)
+    else removeApron(avatar)
+  }
+  function updatePrices() {
+    ui.setPrice('judge', save.owned.judge ? null : SHOP.find((s) => s.id === 'judge').price)
+    ui.setPrice('chaos', save.owned.chaos ? null : SHOP.find((s) => s.id === 'chaos').price)
+    refreshLineUI()
+  }
+
+  function openShop() {
+    const body = document.createElement('div')
+    body.style.display = 'contents'
+    const render = () => {
+      body.innerHTML = ''
+      for (const it of SHOP) {
+        const owned = !!save.owned[it.id]
+        const card = document.createElement('div')
+        card.className = 'card' + (owned ? ' done' : '')
+        const equipped = save.hat === it.id
+        card.innerHTML = `<div class="ci">${it.icon}</div><div class="cn o">${it.name}</div><div class="cd">${it.desc}</div>${owned ? '' : `<div class="price o"><i class="coin"></i><b>${it.price}</b></div>`}`
+        const b = document.createElement('button')
+        if (!owned) {
+          b.textContent = 'Buy'
+          b.className = 'alt'
+          b.onclick = () => {
+            if (buy(it.id)) render()
+          }
+        } else if (it.hat) {
+          b.textContent = equipped ? 'Unequip' : 'Equip'
+          b.onclick = () => {
+            equip(equipped ? null : it)
+            sfx.pop()
+            render()
+          }
+        } else {
+          b.textContent = 'Owned'
+          b.disabled = true
+        }
+        card.appendChild(b)
+        body.appendChild(card)
+      }
+    }
+    render()
+    ui.panel('Shop', body)
+  }
+
+  let sessionT = 0
+  const playClaimed = {}
+  const DAY = 20 * 3600 * 1000
+  const claimable = () => Date.now() - save.daily > DAY || PLAYTIME.some((r, i) => sessionT >= r.t && !playClaimed[i])
+  function openRewards() {
+    const body = document.createElement('div')
+    body.style.display = 'contents'
+    const render = () => {
+      body.innerHTML = ''
+      const daily = document.createElement('div')
+      daily.className = 'card'
+      const left = DAY - (Date.now() - save.daily)
+      const ready = left <= 0
+      daily.innerHTML = `<div class="ci">🎁</div><div class="cn o">Daily Chest</div><div class="cd">${ready ? 'Fresh chef supplies!' : 'Come back in ' + Math.ceil(left / 3600000) + 'h'}</div><div class="price o"><i class="coin"></i><b>100</b></div>`
+      const db = document.createElement('button')
+      db.textContent = ready ? 'Claim' : 'Locked'
+      db.disabled = !ready
+      db.onclick = () => {
+        save.daily = Date.now()
+        const v = addCoins(100)
+        sfx.coin()
+        sfx.confetti()
+        fx.confetti(player.renderPosition.x, 2, player.renderPosition.z, 40)
+        ui.toast(`Daily chest: +${v} Wins!`, 'good')
+        ui.setBang(claimable())
+        render()
+      }
+      daily.appendChild(db)
+      body.appendChild(daily)
+      PLAYTIME.forEach((r, i) => {
+        const c = document.createElement('div')
+        const got = playClaimed[i]
+        const can = sessionT >= r.t && !got
+        c.className = 'card' + (got ? ' done' : '')
+        const rem = Math.max(0, r.t - sessionT)
+        c.innerHTML = `<div class="ci">⏱️</div><div class="cn o">${r.t >= 60 ? r.t / 60 + ' min' : r.t + ' sec'}</div><div class="cd">${got ? 'Claimed!' : can ? 'Ready!' : Math.ceil(rem) + 's left'}</div><div class="price o"><i class="coin"></i><b>${r.c}</b></div>`
+        const b = document.createElement('button')
+        b.textContent = got ? 'Claimed' : can ? 'Claim' : 'Wait'
+        b.disabled = !can
+        b.onclick = () => {
+          playClaimed[i] = true
+          const v = addCoins(r.c)
+          sfx.coin()
+          ui.toast(`+${v} Wins!`, 'good')
+          ui.setBang(claimable())
+          render()
+        }
+        c.appendChild(b)
+        body.appendChild(c)
+      })
+    }
+    render()
+    const iv = setInterval(() => {
+      if (!ui.panelOpen()) return clearInterval(iv)
+      render()
+    }, 1000)
+    ui.panel('Rewards', body, { onClose: () => clearInterval(iv) })
+  }
+
+  function openAwards() {
+    const body = document.createElement('div')
+    body.style.display = 'contents'
+    for (const a of AWARDS) {
+      const have = Math.min(a.goal, save.stats[a.stat] || 0)
+      const done = !!save.awards[a.id]
+      const c = document.createElement('div')
+      c.className = 'card' + (done ? ' done' : '')
+      c.innerHTML = `<div class="ci">${a.icon}</div><div class="cn o">${a.name}</div><div class="cd">${a.desc}</div><div class="bar"><i style="width:${(have / a.goal) * 100}%"></i></div><div class="price o">${done ? '✔ Done' : `${have}/${a.goal}`} <i class="coin"></i><b>${a.reward}</b></div>`
+      body.appendChild(c)
+    }
+    ui.panel('Awards', body)
+  }
+
+  // --- coins in the plaza ------------------------------------------------------------------------------------------
+  const coinGeo = new CylinderGeometry(0.46, 0.46, 0.1, 20)
+  const coinMat = new MeshStandardMaterial({ color: '#ffc42b', metalness: 0.9, roughness: 0.25, emissive: '#a86b00', emissiveIntensity: 0.6 })
+  const coins = [[-18, -10], [16, -18], [28, 4], [-26, 18], [2, 22], [-36, -2], [36, -14], [12, 30], [-12, 10], [22, 22], [-30, 30], [30, 34]].map(([x, z]) => {
+    const g = new Group()
+    g.position.set(x, 1.1, z)
+    const m = new Mesh(coinGeo, coinMat)
+    m.rotation.x = Math.PI / 2
+    m.castShadow = true
+    g.add(m)
+    scene.add(g)
+    return { g, m, x, z, t: 0, on: true }
+  })
+
+  // --- interaction + buttons ---------------------------------------------------------------------------------------------
+  let target = null
+  function interact() {
+    if (cooking.active) return cooking.interact()
+    if (ui.panelOpen() || !target || target.down) return
+    if (target.topple()) {
+      sfx.kill()
+      fx.poof(target.x, 0.9, target.z, { count: 10, color: '#fff', speed: 2 })
+      floater('💫', target.x, 2.4, target.z, 1.1, 1.4)
+      stat('kills')
+    }
+  }
+  onKey('KeyE', interact)
+  document.getElementById('prompt').addEventListener('click', interact)
+  for (const [code, i] of [['Digit1', 0], ['Digit2', 1], ['Digit3', 2], ['Numpad1', 0], ['Numpad2', 1], ['Numpad3', 2]]) {
+    onKey(code, () => pendingPick?.(i))
+  }
+
+  function openPractice() {
+    if (cooking.active || !['free', 'queue', 'holding'].includes(mode)) return ui.toast('Practice is open in the plaza and the holding room')
+    if (ui.panelOpen()) return
+    const body = document.createElement('div')
+    body.style.display = 'contents'
+    const today = new Date().toDateString()
+    const earned = save.prac.d === today ? save.prac.earned : 0
+    const note = document.createElement('div')
+    note.style.cssText = 'grid-column:1/-1;text-align:center;font-size:calc(var(--u)*2);color:#cfd8ff;font-weight:500'
+    note.textContent = `Practice has no penalties. Perfect grades pay a few Wins (${earned}/${PRACTICE_CAP} today).`
+    body.appendChild(note)
+    for (const [kind, name, icon] of PRACTICE_LIST) {
+      const best = save.pb['p_' + kind]
+      const c = document.createElement('div')
+      c.className = 'card'
+      c.innerHTML = `<div class="ci">${icon}</div><div class="cn o">${name}</div><div class="cd">${best ? 'Best: ' + Math.round(best * 100) + '%' : 'Not tried yet'}</div>`
+      const b = document.createElement('button')
+      b.textContent = 'Play'
+      b.onclick = () => {
+        ui.closePanel()
+        cooking.practice(kind)
+      }
+      c.appendChild(b)
+      body.appendChild(c)
+    }
+    ui.panel('Practice Kitchen', body)
+  }
+
+  const $ = ui.$
+  $('b-practice').onclick = openPractice
+  $('t-shop').onclick = openShop
+  $('t-rewards').onclick = openRewards
+  $('t-awards').onclick = openAwards
+  $('t-kill').onclick = killAll
+  $('t-scare').onclick = scareAll
+  $('t-emoji').onclick = emoji
+  $('t-shuffle').onclick = shuffle
+  $('t-tomato').onclick = () => startRain(5, 38)
+  $('t-judge').onclick = () => gated('judge', toggleJudge, 'Be a Judge')
+  $('t-chaos').onclick = () => gated('chaos', startChaos, 'Start Chaos')
+  $('b-reset').onclick = () => {
+    toPlaza()
+    fx.poof(player.position.x, 1, player.position.z, { count: 14 })
+    sfx.pop()
+  }
+  $('b-skipend').onclick = () => {
+    if (mode === 'holding') {
+      holdT = Math.min(holdT, 0)
+      return
+    }
+    if (mode !== 'free' && mode !== 'queue') return
+    if (mode === 'free') {
+      resetPlayer({ x: 0, y: SPAWN.y, z: QUEUE.z0 + 1.7 }, FACE_BOOTH)
+      joinLine(true)
+    } else {
+      const i = playerIdx()
+      if (i > 0) line.unshift(...line.splice(i, 1))
+    }
+    sfx.whoosh()
+  }
+  $('b-skipline').onclick = () => {
+    const i = playerIdx()
+    if (mode !== 'queue' || i < 0) return
+    if (i === 0) return ui.toast("You're already first!")
+    if (!save.owned.skip && !spend(SKIP_PRICE)) return
+    line.unshift(...line.splice(i, 1))
+    sfx.whoosh()
+    sfx.coin()
+    fx.sparkle(player.position.x, 1.4, player.position.z, { count: 16, color: '#7dff6a' })
+    ui.toast('Skipped ahead!', 'good')
+    refreshLineUI()
+  }
+  $('b-leave').onclick = () => {
+    if (mode === 'queue') {
+      leaveLine()
+      ui.toast('You left the line')
+    }
+  }
+  $('b-skiptime').onclick = () => {
+    if (cooking.skipWait()) return
+    if (mode === 'holding' && !called) {
+      if (ready) return
+      if (!save.owned.skip && !spend(150)) return
+      // Buyer only: the buyer is marked Ready (VIP perk). The group starts once every real
+      // player is Ready - here that is just you, the other seven contestants are NPCs.
+      ready = true
+      const v = addCoins(10)
+      ui.toast(`You're READY! VIP perk +${v} Wins. All contestants ready - starting!`, 'good')
+      holdT = 0
+    }
+  }
+  $('b-throw').onclick = throwT
+  $('b-cheer').onclick = cheer
+  const muteBtn = $('mute')
+  muteBtn.textContent = isMuted() ? '🔇' : '🔊'
+  muteBtn.onclick = () => {
+    initAudio()
+    setMuted(!isMuted())
+    muteBtn.textContent = isMuted() ? '🔇' : '🔊'
+  }
+  updatePrices()
+  ui.setXp(save.level, save.xp / xpNeed(save.level))
+  ui.setBang(claimable())
+  setTimeout(() => ui.toast('Walk onto the glowing ring to JOIN THE LINE!'), 1200)
+  setTimeout(() => mode === 'free' && ui.rate(true), 30000)
+
+  // --- per-frame ---------------------------------------------------------------------------------------------------------------
+  let stepAcc = 0
+  let wasGrounded = true
+  let lastVy = 0
+  let clock = 0
+  let lastLineLen = -1
+  const focus = new Vector3()
+  const shake = { x: 0, y: 0 }
+
+  function update(dt, t) {
+    clock = t
+    sessionT += dt
+    emojiCd -= dt
+    joinCooldown -= dt
+    const p = player.renderPosition
+    focus.set(p.x, p.y, p.z)
+
+    // join trigger
+    if (mode === 'free' && joinCooldown <= 0 && !ui.panelOpen()) {
+      if (Math.hypot(p.x - QUEUE.entrance.x, p.z - QUEUE.entrance.z) < 2.3 && line.length < QUEUE.max) joinLine()
+    }
+
+    // line logic
+    if (mode === 'queue') {
+      const idx = playerIdx()
+      const needBack = idx >= 0 && idx <= 2
+      if (needBack && !qForced) {
+        qForced = true
+        qFree = false
+        player.locked = true
+        drive.idx = -1
+        ui.caption("You're almost up! Head to the carpet...", 3500)
+        sfx.ding()
+      }
+      if (!qFree) {
+        const atSlot = drivePlayer(dt)
+        if (atSlot && !needBack) {
+          qFree = true
+          player.locked = false
+          ui.toast("Your place is held - go explore! You'll be called back at #3", 'good')
+        }
+        if (idx === 0 && atSlot) registration()
+      }
+    }
+    if (mode === 'enter' && drive.walk?.length) {
+      const tg = drive.walk[0]
+      const dx = tg.x - player.position.x
+      const dz = tg.z - player.position.z
+      const d = Math.hypot(dx, dz)
+      const step = 5 * dt
+      if (d <= step) drive.walk.shift()
+      else {
+        resetPlayer({ x: player.position.x + (dx / d) * step, y: SPAWN.y, z: player.position.z + (dz / d) * step }, Math.atan2(dx, dz))
+        player.velocity.x = (dx / d) * 5
+        player.velocity.z = (dz / d) * 5
+      }
+    }
+    line.forEach((e, i) => e.npc && routeNpc(e.npc, i))
+    const front = line[0]
+    if (front?.npc && mode !== 'register' && mode !== 'enter') {
+      const s = slotPos(0)
+      if (Math.hypot(front.npc.x - s.x, front.npc.z - s.z) < 0.4) {
+        serveT += dt
+        if (serveT > SERVE_EVERY) {
+          serveT = 0
+          serveFront()
+          refreshLineUI()
+        }
+      } else serveT = 0
+    }
+    if (line.length !== lastLineLen) {
+      lastLineLen = line.length
+      refreshLineUI()
+    }
+    if (mode === 'queue') {
+      const i = playerIdx()
+      if (i >= 0) $('line-pos').textContent = 'Position In Line: #' + (i + 1)
+    }
+
+    lastDt = dt
+    if (walker) {
+      const tg = walker.path[0]
+      const dx = tg.x - player.position.x
+      const dz = tg.z - player.position.z
+      const d = Math.hypot(dx, dz)
+      const step = walker.speed * dt
+      if (d <= step) {
+        walker.path.shift()
+        if (!walker.path.length) {
+          player.velocity.x = player.velocity.z = 0
+          walker.res()
+          walker = null
+        }
+      } else {
+        resetPlayer({ x: player.position.x + (dx / d) * step, y: SPAWN.y, z: player.position.z + (dz / d) * step }, Math.atan2(dx, dz))
+        player.velocity.x = (dx / d) * walker.speed
+        player.velocity.z = (dz / d) * walker.speed
+      }
+    }
+    if (mode === 'holding') holdUpdate(dt, t)
+    if (cooking.active) {
+      cooking.update(dt, t)
+      const K = stages.kitchen
+      const cook = cooking.phase === 'cook'
+      K.setCooking(cook)
+      K.update(t)
+      if (cook || cooking.phase === 'pantry') {
+        const st = K.stations[Math.random() < 0.55 ? 1 : Math.floor(Math.random() * K.stations.length)]
+        if (Math.random() < dt * 14) fx.spawn({ x: st.x - 1.2 + rnd(-0.2, 0.2), y: 2.5, z: st.z + 0.3 + rnd(-0.2, 0.2), vx: rnd(-0.1, 0.1), vy: rnd(0.8, 1.5), vz: rnd(-0.1, 0.1), life: rnd(1.1, 1.8), size: 0.4, size2: 1.4, color: '#ffffff', alpha: 0.32 })
+      }
+    }
+    crowd.update(dt, t)
+    plaza.update(dt, t, focus)
+    updateTomatoes(dt)
+    fx.update(dt, camera)
+    ui.tick(dt)
+
+    // chaos
+    if (chaosT > 0) {
+      chaosT -= dt
+      shake.x = rnd(-0.12, 0.12)
+      shake.y = rnd(-0.12, 0.12)
+      for (let i = 0; i < 3; i++) fx.spawn({ x: p.x + rnd(-18, 18), y: 0.2, z: p.z + rnd(-18, 18), vx: rnd(-0.5, 0.5), vy: rnd(2, 4), vz: rnd(-0.5, 0.5), life: rnd(1, 2), size: rnd(0.2, 0.5), size2: 0.05, color: pick(['#ff7a1a', '#ffb02e', '#ff3d00']), additive: true, shape: 2, alpha: 0.9 })
+      if (Math.random() < dt * 1.2) for (const n of named()) if (n.wander && !n.down) n.walkTo(Math.max(PLAZA.minX + 3, Math.min(PLAZA.maxX - 3, n.x + rnd(-10, 10))), Math.max(-2, Math.min(PLAZA.maxZ - 3, n.z + rnd(-10, 10))), { speed: 6 })
+      if (chaosT <= 0) {
+        ui.chaos(false)
+        setMood('chill')
+        shake.x = shake.y = 0
+        ui.toast('Chaos is over... for now.')
+      }
+    }
+
+    // floaters
+    for (let i = floaters.length - 1; i >= 0; i--) {
+      const f = floaters[i]
+      f.t += dt
+      f.s.position.y += f.vy * dt
+      f.vy *= 0.985
+      const k = f.t / f.life
+      const pop = Math.min(1, f.t / 0.18)
+      f.s.scale.setScalar(f.size * (0.4 + 0.6 * (1 - Math.pow(1 - pop, 3))) * (1 + Math.sin(f.t * 8) * 0.04))
+      f.s.material.opacity = Math.min(1, (1 - k) * 3)
+      if (k >= 1) {
+        scene.remove(f.s)
+        f.s.material.dispose()
+        floaters.splice(i, 1)
+      }
+    }
+
+    // judge tag follows
+    if (judge && judgeTag) judgeTag.position.set(p.x, p.y + 2.7, p.z)
+
+    // coins
+    for (const c of coins) {
+      if (!c.on) {
+        c.t -= dt
+        if (c.t <= 0) {
+          c.on = true
+          c.g.visible = true
+          fx.sparkle(c.x, 1.1, c.z, { count: 5, size: 0.4 })
+        }
+        continue
+      }
+      c.m.rotation.z += dt * 3
+      c.g.position.y = 1.1 + Math.sin(t * 2.4 + c.x) * 0.15
+      if (Math.hypot(p.x - c.x, p.z - c.z) < 1.7 && p.y < 2.6) {
+        c.on = false
+        c.t = 25
+        c.g.visible = false
+        const v = addCoins(5)
+        stat('coins')
+        sfx.coin()
+        fx.sparkle(c.x, 1.2, c.z, { count: 12 })
+        void v
+      }
+    }
+
+    // interact prompt
+    target = mode === 'free' || mode === 'queue' ? crowd.nearest(p.x, p.z, 3.6, (n) => n !== receptionist) : null
+    if (cooking.active) {
+      const pr = cooking.prompt()
+      ui.setPrompt(!!pr, '', pr?.action, pr?.name)
+    } else ui.setPrompt(!!target && !ui.panelOpen(), target?.name)
+
+    // audio feedback for movement
+    const speed = Math.hypot(player.velocity.x, player.velocity.z)
+    if (player.grounded && speed > 1) {
+      stepAcc += speed * dt
+      const stride = speed > 10 ? 1.9 : 1.3
+      if (stepAcc > stride) {
+        stepAcc = 0
+        sfx.step()
+      }
+    }
+    if (wasGrounded && !player.grounded && player.velocity.y > 3) sfx.jump()
+    if (!wasGrounded && player.grounded && lastVy < -7) sfx.land()
+    wasGrounded = player.grounded
+    lastVy = player.velocity.y
+    setFountainDistance(Math.hypot(p.x - FOUNTAIN.x, p.z - FOUNTAIN.z))
+    if (Math.floor(sessionT) % 2 === 0) ui.setBang(claimable())
+  }
+
+  function postCamera() {
+    if (cam.mode === 'follow') {
+      const p = player.renderPosition
+      camera.position.set(p.x + Math.sin(clock * 0.5) * 0.5, p.y + 2.3, p.z + 6.6)
+      camera.lookAt(p.x, p.y + 1.5, p.z - 5)
+    } else if (cam.mode === 'sweep') {
+      cam.t += lastDt
+      const k = Math.min(1, cam.t / 6.5)
+      const e = k * k * (3 - 2 * k)
+      camera.position.set(KITCHEN.ox - 6 + 24 * e, 2.4 + 7 * e, KITCHEN.start.z + 3 - 5 * e)
+      camera.lookAt(KITCHEN.ox, 2.5, -2)
+    }
+    if (shake.x || shake.y) {
+      camera.position.x += shake.x
+      camera.position.y += shake.y
+    }
+  }
+
+  return { update, postCamera, applyCosmetics, ui, save: () => save, get mode() { return mode }, debug: { cooking, endCooking, stages, joinLine, skipToFront: () => $('b-skipend').click(), serve: serveFront, startRain, killAll, scareAll, line, crowd } }
+}
