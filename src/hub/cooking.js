@@ -1,10 +1,16 @@
+import { ConeGeometry, CylinderGeometry, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight, SphereGeometry } from 'three'
 import { KITCHEN } from './stages.js'
+import './kitchen.css'
 
 // Phase 4 (mystery ingredient -> pantry dash -> cook: chop / cook / season / plate)
 // and phase 5 (wait on the balcony -> the three judges taste -> verdict).
+// Pantry shelves (carbs, sauces, fruit, grains, baking, garnish, veg) + the COLD ROOM (protein).
+// Keys match the crate ids in stages.js.
 export const CRATES = {
   protein: [['Salmon', '🐟'], ['Lobster', '🦞'], ['Wagyu', '🐄'], ['Chicken', '🍗']],
-  grains: [['Rice', '🍚'], ['Bread', '🍞'], ['Pasta', '🍝']],
+  carbs: [['Bread', '🍞'], ['Pasta', '🍝'], ['Potato', '🥔']],
+  grains: [['Rice', '🍚'], ['Oats', '🌾'], ['Corn', '🌽']],
+  baking: [['Flour', '🥣'], ['Egg', '🥚'], ['Butter', '🧈']],
   veg: [['Mushroom', '🍄'], ['Carrot', '🥕'], ['Tomato', '🍅'], ['Pepper', '🫑']],
   fruit: [['Lemon', '🍋'], ['Apple', '🍎'], ['Berries', '🫐']],
   sauces: [['Honey', '🍯'], ['Soy Sauce', '🫗'], ['Chili', '🌶️']],
@@ -22,8 +28,8 @@ const TIPS = {
   plate: ['Plate', 'The plating was messy - tap PLACE! just as the ring closes on the plate.', 'plate'],
 }
 const GRADE = (g) => (g >= 0.9 ? 'PERFECT' : g >= 0.6 ? 'GOOD' : 'OK')
-const STEP_HINT = ['Step 1: chop your ingredients at the board', 'Step 2: cook it - pick the pan, pot or oven (or plate it raw)', 'Step 3: season it - a pinch of salt!', 'Step 4: plate it up at the plate', 'Serve it!']
-const STEP_ACT = ['Chop here', 'Cook it', 'Season', 'Plate up']
+const STEP_HINT = ['Step 1: chop your ingredients at the board', 'Step 2: cook it - pan or oven (bonus sauce at the pot)', 'Step 3: season it - salt and pepper!', 'Step 4: plate it up at the plate', 'Step 5: carry your plate to THE PASS and serve it!']
+const STEP_ACT = ['Chop here', 'Cook it', 'Season', 'Plate up', 'Serve it']
 const JUDGES = [
   { name: 'Chef Mateo', hair: '#1c1410', look: { top: '#15151a', pants: '#15151a', hair: '#1c1410', skin: '#c58c5f', coat: true, beard: true, style: 'fringe', apron: false, mouth: 'smirk' }, x: -5 },
   { name: 'Chef Priya', hair: '#222', look: { top: '#f3f3f3', pants: '#222', hair: '#2a1a10', skin: '#8d5a3a', coat: true, style: 'long', apron: false, mouth: 'smile' }, x: 0 },
@@ -100,7 +106,7 @@ export function createCooking(ctx) {
     const loop = (now) => {
       const dt = Math.min(0.05, (now - lastRaf) / 1000)
       lastRaf = now
-      if (S.mg?.tick) S.mg.tick(dt)
+      if (S.mg?.tick && !S.fire) S.mg.tick(dt)
       raf = requestAnimationFrame(loop)
     }
     raf = requestAnimationFrame(loop)
@@ -112,7 +118,7 @@ export function createCooking(ctx) {
   window.addEventListener(
     'keydown',
     (e) => {
-      if (!S.mg || e.repeat) return
+      if (!S.mg || e.repeat || S.fire) return
       const id = e.code === 'Space' ? ($m('#shake') ? '#shake' : '#go') : e.code === 'KeyF' ? '#done' : null
       const b = id && $m(id)
       if (!b) return
@@ -128,6 +134,92 @@ export function createCooking(ctx) {
     const slots = []
     for (let i = 0; i < 6; i++) slots.push(S.basket[i] ? { name: S.basket[i].name, icon: S.basket[i].icon, star: i === 0 } : null)
     ui.basket(slots)
+  }
+
+  // --- 3D markers + guide arrow ----------------------------------------------------------------------
+  // Step markers float over the station object for the NEXT step ("1 CHOP HERE" over the board, ...);
+  // nav markers point to the pantry / cold room during the dash; the guide arrow on the floor points
+  // from the chef toward where they have to go (extinguisher, back to the station, the pass).
+  let stepMarkers = []
+  let navMarkers = []
+  const clearMarkers = (list) => {
+    list.forEach((m) => m.remove())
+    list.length = 0
+  }
+  const markAt = (list, text, p, y) => {
+    const m = ctx.marker(text, p.x, y ?? p.y + 1.4, p.z)
+    list.push(m)
+    return m
+  }
+  function showStepMarkers() {
+    clearMarkers(stepMarkers)
+    if (S.phase !== 'cook' || S.practice) return
+    const P = own.parts
+    if (!P) return
+    if (S.step === 0) markAt(stepMarkers, '1 CHOP HERE', P.board)
+    else if (S.step === 1) {
+      markAt(stepMarkers, '2 COOK', P.pan, 3.6)
+      markAt(stepMarkers, '2 BAKE', P.oven, 1.7)
+    } else if (S.step === 2) markAt(stepMarkers, '3 SEASON', P.season)
+    else if (S.step === 3) markAt(stepMarkers, '4 PLATE UP', P.plate)
+    else if (S.step === 4 && S.carrying) markAt(stepMarkers, '5 SERVE', K.pass, K.pass.y + 1.6)
+  }
+  const guide = new Group()
+  {
+    const cone = new Mesh(new ConeGeometry(0.32, 0.85, 4), new MeshBasicMaterial({ color: '#ffd23a', fog: false }))
+    cone.rotation.x = Math.PI / 2 // tip along +Z
+    const tail = new Mesh(new CylinderGeometry(0.09, 0.09, 0.6, 6), new MeshBasicMaterial({ color: '#ffd23a', fog: false }))
+    tail.rotation.x = Math.PI / 2
+    tail.position.z = -0.6
+    guide.add(cone, tail)
+    guide.visible = false
+    K.root.add(guide)
+  }
+  // Where the guide arrow points right now (null = hidden).
+  function guideTarget(p) {
+    if (S.fire) {
+      if (S.fire.stage === 'grab') return S.fire.ext
+      return { x: own.x, z: own.z + 1.8 }
+    }
+    if (S.phase === 'cook' && S.carrying) return { x: K.pass.x, z: K.pass.z + 1.4 }
+    if (S.phase === 'pantry') {
+      const near = K.crates.some((c) => Math.hypot(p.x - c.x, p.z - c.z) < 5)
+      if (!near) return Math.hypot(p.x - K.pantry.x, p.z - K.pantry.z) < Math.hypot(p.x - K.coldRoom.x, p.z - K.coldRoom.z) ? K.pantry : K.coldRoom
+    }
+    return null
+  }
+  function updateGuide(p, t) {
+    const tg = guideTarget(p)
+    const dx = tg ? tg.x - p.x : 0
+    const dz = tg ? tg.z - p.z : 0
+    const d = Math.hypot(dx, dz)
+    guide.visible = !!tg && d > 2.2
+    if (!guide.visible) return
+    const k = 1.7 + Math.sin(t * 6) * 0.2
+    guide.position.set(p.x + (dx / d) * k, p.y + 0.25, p.z + (dz / d) * k)
+    guide.rotation.y = Math.atan2(dx, dz)
+  }
+
+  // --- the plated dish (carried to the pass, then shown to the judges) -----------------------------------
+  const CAT_COL = { protein: '#e0705a', carbs: '#e8c372', grains: '#f2ead0', baking: '#f6d860', veg: '#4fb25a', fruit: '#f2a33a', sauces: '#b3262e', garnish: '#5cc169' }
+  let plateMesh = null
+  function makePlate() {
+    const g = new Group()
+    const plate = new Mesh(new CylinderGeometry(0.42, 0.36, 0.05, 20), new MeshStandardMaterial({ color: '#ffffff', roughness: 0.25 }))
+    g.add(plate)
+    S.basket.forEach((b, i) => {
+      const a = (i / Math.max(1, S.basket.length)) * Math.PI * 2
+      const r = i === 0 ? 0 : 0.2
+      const m = new Mesh(new SphereGeometry(i === 0 ? 0.13 : 0.09, 10, 8), new MeshStandardMaterial({ color: i === 0 ? '#c9925a' : CAT_COL[b.cat] || '#d6a066', roughness: 0.5 }))
+      m.position.set(Math.cos(a) * r, 0.08, Math.sin(a) * r)
+      m.scale.y = 0.7
+      g.add(m)
+    })
+    return g
+  }
+  function dropPlate() {
+    if (plateMesh) K.root.remove(plateMesh)
+    plateMesh = null
   }
 
   // --- pantry ----------------------------------------------------------------------------------------
@@ -146,10 +238,11 @@ export function createCooking(ctx) {
     if (filled) ui.toast(`Pantry closed! ${filled} random item${filled > 1 ? 's' : ''} added`, '')
   }
   function openCrate(crate) {
-    const items = CRATES[crate.id]
+    const items = CRATES[crate.id] || []
+    const title = crate.name.charAt(0) + crate.name.slice(1).toLowerCase()
     const render = () => {
       const picked = S.basket.length - 1
-      const html = `<div class="mgh">${picked} / 5 picked</div><div class="mgrow">${items.map(([n, ic]) => `<button class="ing ${S.basket.some((b) => b.name === n) ? 'on' : ''}" data-n="${n}"><span class="ii">${ic}</span>${n}<small>${S.basket.some((b) => b.name === n) ? 'In your basket' : ''}</small></button>`).join('')}</div>`
+      const html = `<div class="mgh">${title} ${picked}/5 picked${crate.cold ? ' · COLD ROOM' : ''}</div><div class="mgrow">${items.map(([n, ic]) => `<button class="ing ${S.basket.some((b) => b.name === n) ? 'on' : ''}" data-n="${n}"><span class="ii">${ic}</span>${n}<small>${S.basket.some((b) => b.name === n) ? 'In your basket' : ''}</small></button>`).join('')}</div>`
       const m = openMg(crate.name, html, null)
       m.querySelectorAll('.ing').forEach((b) => {
         b.onclick = () => {
@@ -157,7 +250,7 @@ export function createCooking(ctx) {
           const idx = S.basket.findIndex((x) => x.name === n)
           if (idx > 0) S.basket.splice(idx, 1)
           else if (idx < 0) {
-            if (S.basket.length >= 6) return ui.toast('Basket is full!', 'bad')
+            if (S.basket.length >= 6) return ui.toast('Basket is full! Tap an item in your basket here to swap it out', 'bad')
             S.basket.push({ name: n, icon: iconOf(n), cat: crate.id })
           } else return ui.toast('The mystery ingredient has to stay!', 'bad')
           sfx.pop()
@@ -169,38 +262,43 @@ export function createCooking(ctx) {
     render()
   }
 
-  // --- chop ---------------------------------------------------------------------------------------------
+  // --- chop: one timing tap per ingredient in the basket ------------------------------------------------
   function chopGame() {
+    const list = S.basket.length ? S.basket.slice() : [{ name: 'Carrot', icon: '🥕' }]
+    const n = list.length
     let x = 0
     let dir = 1
     let hits = 0
     let sum = 0
     const as = AS()
-    const html = `<div class="mgh">Tap CHOP when the needle is in the green!</div><div class="mgbar"><div class="z" style="left:${50 - 10 * as}%;width:${20 * as}%;background:#4cd964"></div><div class="nd" id="nd"></div></div><div class="mgrow"><div class="mgres o" id="res">0 / 5 chops</div><button class="go" id="go">CHOP!</button></div>`
+    const hint = () => `Chop the ${list[hits].icon} ${list[hits].name} - tap CHOP when the needle is in the green! (${hits + 1}/${n})`
+    const html = `<div class="mgh" id="hint">${hint()}</div><div class="mgbar"><div class="z" style="left:${50 - 10 * as}%;width:${20 * as}%;background:#4cd964"></div><div class="nd" id="nd"></div></div><div class="mgrow"><div class="mgres o" id="res">0 / ${n} chopped</div><button class="go" id="go">CHOP!</button></div>`
     openMg('CHOP', html, (dt) => {
-      x += dir * dt * (1.1 + hits * 0.15)
+      x += dir * dt * (1.1 + hits * 0.12)
       if (x > 1) (x = 1), (dir = -1)
       if (x < 0) (x = 0), (dir = 1)
       $m('#nd').style.left = x * 100 + '%'
     })
     $m('#go').onclick = () => {
+      if (hits >= n) return
       const good = Math.abs(x - 0.5) < 0.1 * as
-      sum += good ? 1 : Math.max(0.25, 1 - Math.abs(x - 0.5) * 2)
+      const q = good ? 1 : Math.abs(x - 0.5) < 0.22 * as ? 0.6 : 0.25
+      sum += q
       hits++
       sfx.bonk()
-      fx.poof(own.x, 2, own.z, { count: 4, color: '#ffffff', size: 0.4, life: 0.4 })
-      $m('#res').textContent = good ? `PERFECT! ${hits} / 5` : `${hits} / 5 chops`
-      if (hits >= 5) {
-        S.q.chop = sum / 5
+      fx.poof(own.x - 0.1, 2, own.z - 0.5, { count: 5, color: '#ffffff', size: 0.4, life: 0.4 })
+      $m('#res').textContent = `${good ? 'PERFECT!' : q >= 0.6 ? 'GOOD' : 'MISS'} ${hits} / ${n}`
+      if (hits >= n) {
+        S.q.chop = sum / n
         closeMg()
         advance()
-      }
+      } else $m('#hint').textContent = hint()
     }
   }
 
-  // --- cook -----------------------------------------------------------------------------------------------
+  // --- cook: pan or oven (the main cook), then an optional bonus sauce at the pot ---------------------------
   function cookMenu() {
-    const html = `<div class="mgh">Choose how to cook it</div><div class="mgrow"><button class="ing" data-m="pan"><span class="ii">🍳</span>Pan</button><button class="ing" data-m="pot"><span class="ii">🍲</span>Pot</button><button class="ing" data-m="oven"><span class="ii">♨️</span>Oven</button><button class="ing" data-m="raw"><span class="ii">🥗</span>Raw</button></div>`
+    const html = `<div class="mgh">Choose how to cook it</div><div class="mgrow"><button class="ing" data-m="pan"><span class="ii">🍳</span>Pan</button><button class="ing" data-m="oven"><span class="ii">♨️</span>Bake</button><button class="ing" data-m="raw"><span class="ii">🥗</span>Raw</button></div>`
     const m = openMg('COOK', html, null)
     m.querySelectorAll('.ing').forEach((b) => {
       b.onclick = () => {
@@ -208,60 +306,178 @@ export function createCooking(ctx) {
         const k = b.dataset.m
         if (k === 'raw') {
           S.q.cook = 0.35
+          S.cookOutcome = 'raw'
           closeMg()
-          advance()
-        } else if (k === 'pot') stirGame()
-        else donenessGame(k === 'oven' ? 'BAKE' : 'PAN FRY', k === 'oven' ? 0.16 : 0.26)
+          offerSauce()
+        } else donenessGame(k === 'oven' ? 'BAKE' : 'PAN FRY', k === 'oven' ? 0.16 : 0.26)
       }
     })
   }
   function donenessGame(title, speed) {
     const as = AS()
+    const lo = 0.62
     const hi = 0.62 + 0.22 * as
+    const pc = (lo + hi) / 2
+    const pw = (hi - lo) * 0.2 // half width of the PERFECT zone inside the golden one
+    const list = (S.basket.length ? S.basket : [{ name: 'Mushroom', icon: '🍄' }]).slice()
+    let added = 0
     let v = 0
-    const html = `<div class="mgh" id="hint">${title === 'BAKE' ? "It's in the oven... take it out when it's golden!" : 'Sizzling... take it off when it is golden!'}</div><div class="mgrow"><div class="mgres o" id="res">Raw...</div></div><div class="mgbar"><div class="z" style="left:62%;width:${(hi - 0.62) * 100 - 2}%;background:#ffd23a"></div><div class="z" style="left:88%;width:9%;background:#ff5a5a"></div><div class="nd" id="nd"></div></div><div class="mgrow"><button class="go" id="go">TAKE IT OUT!</button></div>`
+    let dinged = false
+    const where = title === 'BAKE' ? 'oven' : 'pan'
+    const html = `<div class="mgh" id="hint">Tap ADD to put each ingredient in the ${where}</div><div class="k-adds" id="adds">${list.map((b, i) => `<span id="ad${i}">${b.icon}</span>`).join('')}</div><div class="mgrow"><div class="mgres o" id="res">Raw...</div></div><div class="mgbar"><div class="z" style="left:${lo * 100}%;width:${(hi - lo) * 100}%;background:#ffd23a"></div><div class="z k-perf" style="left:${(pc - pw) * 100}%;width:${pw * 200}%"></div><div class="z" style="left:${hi * 100}%;width:${(1 - hi) * 100}%;background:#ff5a5a"></div><div class="nd" id="nd"></div></div><div class="k-zl"><span>Raw</span><span>GOLDEN!</span><span>PERFECT</span><span>Burnt</span></div><div class="k-ding" id="ding">DING! Take it off the heat before it burns!</div><div class="mgrow"><button class="go" id="go">ADD ${list[0].icon}</button></div>`
     openMg(title, html, (dt) => {
+      if (added < list.length) return
       v += dt * speed
       $m('#nd').style.left = Math.min(1, v) * 100 + '%'
-      const r = $m('#res')
-      r.textContent = v < 0.35 ? 'Raw...' : v < 0.62 ? 'Getting there...' : v < hi ? 'GOLDEN!' : 'BURNING!'
+      const perfect = Math.abs(v - pc) <= pw
+      $m('#res').textContent = v < 0.35 ? 'Raw...' : v < lo ? 'Getting there...' : perfect ? 'PERFECT!' : v <= hi ? 'GOLDEN!' : 'BURNT!'
+      if (!dinged && v >= lo) {
+        dinged = true
+        sfx.ding()
+        $m('#ding').classList.add('on')
+      }
+      if (v > hi) $m('#ding').classList.remove('on')
       if (Math.random() < dt * 4) sfx.sizzle?.()
-      if (v >= 1.02) done(0.1)
+      if (v >= 1.02) done(0.1, 'burnt')
     }, { closable: false })
-    const done = (q) => {
+    const done = (q, outcome) => {
       S.q.cook = q
-      if (v > hi) S.burnt = true
+      S.cookOutcome = outcome
+      if (outcome === 'burnt') S.burnt = true
       sfx.ding()
+      closeMg()
+      offerSauce()
+    }
+    $m('#go').onclick = () => {
+      if (added < list.length) {
+        $m('#ad' + added)?.classList.add('in')
+        added++
+        sfx.pop()
+        fx.poof(own.x + 0.3, 2.1, own.z + 0.5, { count: 4, color: '#ffe2a0', size: 0.35, life: 0.4 })
+        if (added < list.length) $m('#go').textContent = `ADD ${list[added].icon}`
+        else {
+          $m('#go').textContent = 'TAKE IT OUT!'
+          $m('#hint').textContent = title === 'BAKE' ? "It's in the oven... take it out when it's golden!" : 'Sizzling... take it off when it is golden!'
+        }
+        return
+      }
+      if (Math.abs(v - pc) <= pw) done(1, 'perfect')
+      else if (v >= lo && v <= hi) done(0.75 - (Math.abs(v - pc) / (hi - lo)) * 0.2, 'golden')
+      else if (v < lo) done(0.25 + v * 0.5, 'raw')
+      else done(0.15, 'burnt')
+    }
+  }
+  // After the main cook: an optional sauce at the pot that can lift the cook grade a little.
+  function offerSauce() {
+    if (S.practice) return advance()
+    if (own.parts) markAt(stepMarkers, 'BONUS SAUCE', own.parts.pot)
+    const html = `<div class="mgh">Bonus: stir a sauce at the pot to lift your cook grade - or skip it.</div><div class="mgrow"><button class="go" id="go">🍲 MAKE SAUCE</button><button class="go or" id="done">SKIP</button></div>`
+    openMg('SAUCE (BONUS)', html, null, { closable: false })
+    $m('#go').onclick = () => {
+      sfx.click()
+      stirGame(true)
+    }
+    $m('#done').onclick = () => {
+      sfx.click()
       closeMg()
       advance()
     }
-    $m('#go').onclick = () => done(v >= 0.62 && v <= hi ? 1 - (Math.abs(v - (0.62 + hi) / 2) * 1.5) / as : v < 0.62 ? 0.25 + v * 0.5 : 0.15)
   }
-  function stirGame() {
+  // Sauce: stir in circles on the pot (mouse or finger) or tap STIR! to keep the dial in the green
+  // while the thickening meter fills; "TURN IT!" prompts need a quick tap before the sauce sticks.
+  function stirGame(bonus = false) {
     const as = AS()
-    const lo = 0.55 - 0.15 * as
-    const hiS = 0.55 + 0.15 * as
-    let v = 0.1
-    let held = 0
+    const lo = 0.5 - 0.14 * as
+    const hiS = 0.5 + 0.14 * as
+    let v = 0.15
+    let thick = 0
+    let green = 0
     let t = 0
-    const html = `<div class="mgh">Tap STIR! - keep it in the green</div><div class="mgrow"><div class="mgres o" id="res">Stir faster!</div></div><div class="mgbar"><div class="z" style="left:${lo * 100}%;width:${(hiS - lo) * 100}%;background:#4cd964"></div><div class="z" style="left:88%;width:9%;background:#ff5a5a"></div><div class="nd" id="nd"></div></div><div class="mgrow"><button class="go" id="go">STIR!</button></div>`
-    openMg('SAUCE', html, (dt) => {
+    let turn = 0 // seconds left to answer a TURN IT! prompt (0 = none)
+    let nextTurn = rnd(2.5, 4)
+    let missed = 0
+    let spoon = 0
+    let lastAng = null
+    let finished = false
+    const html = `<div class="mgh" id="hint">Stir in circles on the pot (or tap STIR!) - keep the dial in the green</div><div class="k-stir"><div class="k-pot" id="pot"><div class="k-spoon" id="spoon"></div></div><div class="k-side"><div class="mgres o" id="res">Stir faster!</div><div class="mgbar"><div class="z" style="left:${lo * 100}%;width:${(hiS - lo) * 100}%;background:#4cd964"></div><div class="z" style="left:88%;width:12%;background:#ff5a5a"></div><div class="nd" id="nd"></div></div><div class="k-thick"><i id="th"></i><span id="thl">Thickening... 0%</span></div></div></div><div class="mgrow"><button class="go" id="go">STIR!</button><button class="go or k-turn" id="done">TURN IT! (F)</button></div>`
+    openMg(bonus ? 'SAUCE (BONUS)' : 'SAUCE', html, (dt) => {
+      if (finished) return
       t += dt
-      v = Math.max(0, v - dt * 0.2)
-      if (v > lo && v < hiS) held += dt
+      v = Math.max(0, v - dt * 0.22)
+      const inGreen = v > lo && v < hiS
+      if (inGreen) {
+        green += dt
+        thick += (dt * 100) / 7
+      } else if (v >= lo * 0.6) thick += dt * 3
+      spoon += v * dt * 9
+      $m('#spoon').style.transform = `rotate(${spoon}rad)`
       $m('#nd').style.left = Math.min(1, v) * 100 + '%'
-      $m('#res').textContent = v < lo ? 'Stir faster!' : v < hiS ? 'Perfect stir!' : 'Too fast!'
-      if (held >= 4 || t > 14) {
-        S.q.cook = clamp(held / 4) * 0.9 + 0.1
-        if (S.q.cook >= 0.9) ctx.stat('perfectStir')
+      $m('#res').textContent = turn > 0 ? 'TURN IT!' : v < lo ? 'Stir faster!' : inGreen ? 'Perfect stir!' : 'Too fast - ease off!'
+      if (turn > 0) {
+        turn -= dt
+        if (turn <= 0) {
+          missed++
+          thick = Math.max(0, thick - 12)
+          sfx.error()
+          $m('#done').classList.remove('on')
+          $m('#hint').textContent = 'It stuck a little! Keep stirring...'
+          nextTurn = t + rnd(3, 5)
+        }
+      } else if (t >= nextTurn) {
+        turn = 1.7
+        $m('#done').classList.add('on')
+        $m('#hint').textContent = 'TURN IT! - quick, before it sticks!'
+        sfx.pop()
+      }
+      $m('#th').style.width = Math.min(100, thick) + '%'
+      $m('#thl').textContent = `Thickening... ${Math.min(100, Math.floor(thick))}%`
+      if (thick >= 100 || t > 22) {
+        finished = true
+        const quality = clamp(0.3 + 0.7 * (green / Math.max(1, t)) * 1.25 - missed * 0.12)
+        if (bonus) {
+          S.sauce = quality
+          S.q.cook = clamp(S.q.cook + 0.15 * quality)
+        } else S.q.cook = quality
+        if (quality >= 0.9) ctx.stat('perfectStir')
+        if (bonus) ui.toast(`Sauce: ${GRADE(quality)}! Cook grade +${Math.round(0.15 * quality * 100)}%`, quality >= 0.6 ? 'good' : '')
         sfx.ding()
         closeMg()
         advance()
       }
     }, { closable: false })
+    const pot = $m('#pot')
+    const angle = (e) => {
+      const r = pot.getBoundingClientRect()
+      return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2))
+    }
+    pot.addEventListener('pointerdown', (e) => {
+      lastAng = angle(e)
+      try {
+        pot.setPointerCapture(e.pointerId)
+      } catch {}
+    })
+    pot.addEventListener('pointermove', (e) => {
+      if (lastAng === null) return
+      const a = angle(e)
+      let d = a - lastAng
+      d = Math.atan2(Math.sin(d), Math.cos(d))
+      lastAng = a
+      v = Math.min(1.05, v + Math.abs(d) * 0.06) // one full circle ~ +0.38
+    })
+    const up = () => (lastAng = null)
+    pot.addEventListener('pointerup', up)
+    pot.addEventListener('pointercancel', up)
     $m('#go').onclick = () => {
       v = Math.min(1.05, v + 0.11)
       sfx.pop()
+    }
+    $m('#done').onclick = () => {
+      if (turn <= 0) return
+      turn = 0
+      nextTurn = t + rnd(3, 5)
+      $m('#done').classList.remove('on')
+      $m('#hint').textContent = 'Nice turn! Keep the dial in the green'
+      sfx.ding()
     }
   }
 
@@ -271,7 +487,7 @@ export function createCooking(ctx) {
     const sLo = 0.585 - 0.135 * as
     const sHi = 0.585 + 0.135 * as
     let v = 0
-    const html = `<div class="mgh">Tap SHAKE (or Space) to add salt - stop in the green, then DONE</div><div class="mgrow"><div class="mgres o" id="res">Needs more</div></div><div class="mgbar"><div class="z" id="fill" style="left:0;width:0;background:#b8b8c8"></div><div class="z" style="left:${sLo * 100}%;width:${(sHi - sLo) * 100}%;background:#4cd964;opacity:.9"></div><div class="z" style="left:88%;width:9%;background:#ff5a5a"></div></div><div class="mgrow"><button class="go" id="shake">SHAKE!</button><button class="go or" id="done">DONE</button></div>`
+    const html = `<div class="mgh">Tap SHAKE (or Space) to add salt &amp; pepper - stop in the green, then DONE (F)</div><div class="mgrow"><div class="mgres o" id="res">Needs more</div></div><div class="mgbar"><div class="z" id="fill" style="left:0;width:0;background:#b8b8c8"></div><div class="z" style="left:${sLo * 100}%;width:${(sHi - sLo) * 100}%;background:#4cd964;opacity:.9"></div><div class="z" style="left:88%;width:9%;background:#ff5a5a"></div></div><div class="mgrow"><button class="go" id="shake">SHAKE!</button><button class="go or" id="done">DONE</button></div>`
     openMg('SEASON', html, () => {
       $m('#fill').style.width = Math.min(1, v) * 100 + '%'
       $m('#res').textContent = v < 0.25 ? 'Needs more' : v < sLo ? 'Almost...' : v < sHi ? 'Just right!' : 'Too salty!'
@@ -279,7 +495,7 @@ export function createCooking(ctx) {
     $m('#shake').onclick = () => {
       v = Math.min(1.05, v + 0.07)
       sfx.step()
-      fx.sparkle(own.x, 2.3, own.z, { count: 3, color: '#ffffff', size: 0.25, life: 0.5 })
+      fx.sparkle(own.x - 1.9, 2.3, own.z - 0.8, { count: 3, color: '#ffffff', size: 0.25, life: 0.5 })
     }
     $m('#done').onclick = () => {
       S.q.season = v >= sLo && v <= sHi ? 1 : v < sLo ? 0.3 + v : 0.25
@@ -329,6 +545,28 @@ export function createCooking(ctx) {
     }
   }
 
+  // --- grades to the server: once per step, in order, never faster than the server accepts -------------------
+  const MIN_STEP_MS = { chop: 3000, cook: 2500, season: 1500, plate: 6000 } // keep in step with the backend
+  let gradeChain = Promise.resolve()
+  let lastGradeAt = 0 // local ms of the previous grade (0 = count from the server's cook start)
+  function sendGrade(step, q) {
+    if (!online()) return
+    const tok = S.tok
+    gradeChain = gradeChain.then(async () => {
+      const need = MIN_STEP_MS[step] * (ctx.net.scale() || 1) + 250
+      const since = lastGradeAt ? Date.now() - lastGradeAt : ctx.net.sinceStart() * 1000
+      if (since < need) await new Promise((r) => setTimeout(r, need - since))
+      if (tok !== S.tok || !online()) return
+      ctx.net.send('grade', { step, q })
+      lastGradeAt = Date.now()
+    })
+  }
+  function sendServe() {
+    if (!online()) return
+    const tok = S.tok
+    gradeChain = gradeChain.then(() => tok === S.tok && ctx.net.send('serve'))
+  }
+
   // --- steps -------------------------------------------------------------------------------------------------------------
   function advance() {
     if (S.practice) return finishPractice()
@@ -339,7 +577,7 @@ export function createCooking(ctx) {
       const got = ctx.addCoins(pay)
       ctx.xp(4 + Math.round(g * 10))
       ctx.pb(key, g)
-      ctx.net?.send('grade', { step: key, q: g })
+      sendGrade(key, g)
       if (g >= 0.9) {
         S.perfects++
         ctx.stat('perfects')
@@ -349,14 +587,36 @@ export function createCooking(ctx) {
     S.step++
     ui.steps(STEPS, S.step)
     ui.stage(true, null, null, STEP_HINT[Math.min(S.step, 4)])
-    if (S.step >= 4) serve()
+    if (S.step >= 4) startCarry()
+    else showStepMarkers()
+  }
+
+  // Plated: the chef carries the dish to THE PASS and serves it there.
+  function startCarry() {
+    S.carrying = true
+    dropPlate()
+    plateMesh = makePlate()
+    K.root.add(plateMesh)
+    ui.banner('PLATED!', 'Carry your dish to THE PASS and serve it!', 'green', 2400)
+    sfx.ding()
+    showStepMarkers()
+  }
+  function serveAtPass() {
+    if (!S.carrying) return
+    S.carrying = false
+    if (plateMesh) plateMesh.position.set(K.pass.x, K.pass.y + 0.05, K.pass.z)
+    fx.sparkle(K.pass.x, K.pass.y + 0.4, K.pass.z, { count: 16 })
+    clearMarkers(stepMarkers)
+    S.step = 5
+    ui.steps(STEPS, 5)
+    serve()
   }
 
   async function serve() {
     const tok = S.tok
     if (S.burnt && !S.practice) ctx.stat('burnedOn')
     S.timeFrac = clamp(S.cookT / S.cookTotal)
-    ctx.net?.send('serve')
+    sendServe()
     ui.banner('SERVED!', 'Your dish is ready for the judges.', 'green', 2200)
     sfx.fanfare()
     await wait(2300, tok).catch(() => {})
@@ -364,40 +624,92 @@ export function createCooking(ctx) {
   }
 
   // --- events -------------------------------------------------------------------------------------------------------------
+  // POWER CUT: the kitchen goes dark except a warm pool of light around your station (the station lamp).
+  const lampEl = document.createElement('div')
+  lampEl.id = 'k-dark'
+  {
+    const hud = document.getElementById('hud')
+    hud.insertBefore(lampEl, hud.firstChild) // under every HUD element: only the 3D view goes dark
+  }
+  let lampLight = null
   function powerCut() {
     ui.banner('POWER CUT!', 'Lights out! Cook by your station lamp.', 'red', 3200)
-    ui.dark(0.8)
     sfx.chaos()
-    setTimeout(() => {
-      if (!S.active) return
-      ui.dark(0)
-      ui.banner("POWER'S BACK!", '', 'green', 2000)
-      sfx.ding()
-    }, 9000)
+    S.power = 9
+    lampEl.classList.add('on')
+    lampLight = new PointLight('#ffc46a', 40, 7, 2)
+    lampLight.position.set(own.x, 3.4, own.z + 0.4)
+    K.root.add(lampLight)
+  }
+  function powerBack(silent = false) {
+    S.power = 0
+    lampEl.classList.remove('on')
+    if (lampLight) K.root.remove(lampLight)
+    lampLight = null
+    if (silent || !S.active) return
+    ui.banner("POWER'S BACK!", '', 'green', 2000)
+    sfx.ding()
+  }
+  function updateLamp() {
+    if (!S.power) return
+    const w = window.innerWidth
+    const h = window.innerHeight
+    const p = ctx.project?.(own.x, 1.9, own.z) || { x: w / 2, y: h * 0.6 }
+    const r = Math.min(w, h) * 0.2
+    lampEl.style.background = `radial-gradient(circle at ${p.x}px ${p.y}px, rgba(255,190,90,0.10) 0, rgba(0,0,0,0) ${r * 0.7}px, rgba(0,0,0,0.9) ${r * 1.6}px)`
+  }
+
+  // GREASE FIRE: walk to an extinguisher (arrows + marker), grab it, walk back and spray your station.
+  let fireMarker = null
+  const setFireMarker = (text, p, y) => {
+    fireMarker?.remove()
+    fireMarker = p ? ctx.marker(text, p.x, y, p.z) : null
   }
   function greaseFire() {
     ui.banner('GREASE FIRE!', 'Follow the arrows to the extinguisher and put it out!', 'red', 3600)
     sfx.chaos()
-    const b = document.createElement('button')
-    b.className = 'go or'
-    b.style.cssText = 'position:absolute;left:50%;top:calc(var(--u)*50);transform:translateX(-50%);pointer-events:auto;z-index:6'
-    let left = 6
-    b.textContent = `🧯 EXTINGUISH (${left})`
-    b.onclick = () => {
-      left--
-      sfx.splat()
-      fx.poof(own.x, 2.2, own.z, { count: 8, color: '#ffffff', size: 1.1 })
-      b.textContent = `🧯 EXTINGUISH (${left})`
-      if (left <= 0) {
-        ctx.net?.send('fireOut')
-        b.remove()
-        S.fire = null
-        ui.toast('Fire out! Nice work!', 'good')
-        sfx.ding()
-      }
+    const p = ctx.playerPos()
+    const ext = K.extinguishers.slice().sort((a, b) => Math.hypot(p.x - a.x, p.z - a.z) - Math.hypot(p.x - b.x, p.z - b.z))[0]
+    S.fire = { t: 16 * (online() ? ctx.net.scale() || 1 : 1), stage: 'grab', left: 6, ext }
+    setFireMarker('EXTINGUISHER', ext, 2.2)
+    document.getElementById('mg').classList.add('k-hold') // minigames pause while the fire burns
+  }
+  function fireDone(scorched) {
+    if (!S.fire) return
+    S.fire.ext.mesh.visible = true
+    S.fire = null
+    setFireMarker(null)
+    document.getElementById('mg').classList.remove('k-hold')
+    if (scorched) {
+      S.penalty += 0.1
+      ui.toast('The fire scorched your dish!', 'bad')
     }
-    document.getElementById('hud').appendChild(b)
-    S.fire = { b, t: 14 }
+  }
+  function fireAction() {
+    const f = S.fire
+    if (f.stage === 'grab') {
+      f.stage = 'spray'
+      f.ext.mesh.visible = false
+      sfx.pop()
+      ui.toast('Got it! Back to your station - spray the fire!', 'good')
+      setFireMarker('SPRAY HERE', own, 3.6)
+      return
+    }
+    f.left--
+    sfx.splat()
+    fx.poof(own.x, 2.2, own.z, { count: 10, color: '#ffffff', size: 1.1 })
+    if (f.left <= 0) {
+      ctx.net?.send('fireOut')
+      fireDone(false)
+      ui.toast('Fire out! Nice work!', 'good')
+      sfx.ding()
+    }
+  }
+  function firePrompt(p) {
+    const f = S.fire
+    if (!f) return null
+    if (f.stage === 'grab') return Math.hypot(p.x - f.ext.x, p.z - f.ext.z) < 2.6 ? { name: 'Extinguisher', action: 'Grab it' } : null
+    return Math.hypot(p.x - own.x, p.z - (own.z + 1.8)) < 3.6 ? { name: 'Grease fire', action: `Spray! (${f.left})` } : null
   }
 
   // --- flow ------------------------------------------------------------------------------------------------------------------
@@ -408,6 +720,10 @@ export function createCooking(ctx) {
     S.step = 0
     S.penalty = 0
     S.burnt = false
+    S.cookOutcome = ''
+    S.sauce = 0
+    S.carrying = false
+    S.power = 0
     S.events = { power: false, fire: false }
     S.q = { chop: 0.2, cook: 0.2, season: 0.2, plate: 0.2 }
     if (online()) {
@@ -456,6 +772,9 @@ export function createCooking(ctx) {
       S.phase = 'pantry'
       S.t = PANTRY_T
       ui.stage(true, 'PANTRY DASH', fmt(PANTRY_T), 'Grab up to 5 ingredients!')
+      clearMarkers(navMarkers)
+      markAt(navMarkers, 'PANTRY', K.pantry, 4.4)
+      markAt(navMarkers, 'COLD ROOM', K.coldRoom, 4.4)
       ui.steps([], 0)
       ctx.releasePlayer()
     } catch (e) {
@@ -471,6 +790,11 @@ export function createCooking(ctx) {
     S.cookTotal = (COOK_T + 10 * (ctx.assist?.() ?? 0)) * (online() ? ctx.net.scale() : 1)
     S.cookT = S.cookTotal
     S.step = 0
+    S.carrying = false
+    gradeChain = Promise.resolve()
+    lastGradeAt = 0
+    clearMarkers(navMarkers)
+    showStepMarkers()
     ui.stage(true, 'COOK!', fmt(S.cookT), STEP_HINT[0])
     ui.steps(STEPS, 0)
     ui.banner('COOK!', 'Chop, cook, season and plate - go go go!', 'orange', 2600)
@@ -479,12 +803,15 @@ export function createCooking(ctx) {
 
   async function handsUp() {
     const tok = S.tok
-    ctx.net?.send('serve')
+    sendServe() // whatever is plated is served when the clock runs out
     S.phase = 'handsup'
+    S.carrying = false
     closeMg()
     ui.dark(0)
-    S.fire?.b.remove()
-    S.fire = null
+    powerBack(true)
+    fireDone(false)
+    clearMarkers(stepMarkers)
+    guide.visible = false
     ui.stage(false)
     ui.basket(null)
     ui.banner('HANDS UP!', 'Utensils down. The judges will call you up.', 'blue', 2600)
@@ -521,6 +848,8 @@ export function createCooking(ctx) {
     const presentation = clamp(q.plate * 0.65 + S.timeFrac * 0.35)
     const diversity = Math.min(0.05, new Set(S.basket.map((b) => b.cat).filter(Boolean)).size * 0.012)
     const total = clamp(mystery * 0.3 + technique * 0.45 + presentation * 0.25 + diversity - S.penalty)
+    // The dish MUST contain the mystery ingredient: without it the dish fails automatically.
+    if (!S.basket.some((b) => b.name === S.mystery)) return { mystery: 0, technique, presentation, total: 0 }
     return { mystery, technique, presentation, total }
   }
 
@@ -535,7 +864,13 @@ export function createCooking(ctx) {
         ctx.setView(0, 0.2, 6.5)
         ctx.lockPlayer()
       })
-      ui.banner('JUDGING', 'Present your dish!', 'blue', 2200)
+      // Your own dish is presented first: the plate goes in front of the judges.
+      if (!plateMesh) {
+        plateMesh = makePlate()
+        K.root.add(plateMesh)
+      }
+      plateMesh.position.set(KITCHEN.ox, 1.6, K.judgeTable.z + 0.45)
+      ui.banner('JUDGING', 'Your dish is presented first!', 'blue', 2200)
       let srv = null
       if (online()) srv = await ctx.net.waitResults()
       if (tok !== S.tok) return
@@ -599,7 +934,11 @@ export function createCooking(ctx) {
       const qq = srv ? srv.q : S.q
       const weak = keys.slice().sort((a, b) => qq[a] - qq[b])[0]
       const board = [{ name: 'You', score: s, you: true }]
-      ctx.finish({ pass, closeCall, yes, score: s, cats: c, q: { ...qq }, perfects: srv ? srv.perfects : S.perfects, coins: got, res, tip: TIPS[weak], weak, board: srv ? srv.board : board, rank: srv?.rank, of: srv?.of, passCount: srv?.passCount })
+      const myst = (S.mystery || 'dish').toLowerCase()
+      let tip = TIPS[weak]
+      if (weak === 'cook' && S.cookOutcome === 'raw') tip = ['Cook', `Your ${myst} was raw - take it out in the golden zone.`, 'pan']
+      else if (weak === 'cook' && S.cookOutcome === 'burnt') tip = ['Cook', `Your ${myst} burned - take it out in the golden zone, before the red.`, 'pan']
+      ctx.finish({ pass, closeCall, yes, score: s, cats: c, q: { ...qq }, perfects: srv ? srv.perfects : S.perfects, coins: got, res, tip, weak, board: srv ? srv.board : board, rank: srv?.rank, of: srv?.of, passCount: srv?.passCount })
     } catch (e) {
       if (e !== CANCEL) throw e
     }
@@ -609,7 +948,7 @@ export function createCooking(ctx) {
   const PRACTICE = {
     chop: () => chopGame(),
     pan: () => donenessGame('PAN FRY', 0.26),
-    stir: () => stirGame(),
+    stir: () => stirGame(false),
     season: () => seasonGame(),
     plate: () => plateGame(),
   }
@@ -647,8 +986,13 @@ export function createCooking(ctx) {
     ui.actShow(false)
     ui.subtitle('', '')
     ui.banner('', '', 'orange', 1)
-    S.fire?.b.remove()
-    S.fire = null
+    powerBack(true)
+    fireDone(false)
+    S.carrying = false
+    dropPlate()
+    clearMarkers(stepMarkers)
+    clearMarkers(navMarkers)
+    guide.visible = false
     ownMarker?.remove()
     ownMarker = null
     for (const n of [...others, ...judgeNpcs]) ctx.crowd.remove(n)
@@ -661,6 +1005,16 @@ export function createCooking(ctx) {
     if (!S.active) return
     const p = ctx.playerPos()
     ownMarker?.update(t)
+    for (const m of stepMarkers) m.update(t)
+    for (const m of navMarkers) m.update(t)
+    fireMarker?.update(t)
+    updateGuide(p, t)
+    if (S.carrying && plateMesh) plateMesh.position.set(p.x, p.y + 2.45, p.z) // held up high on the way to the pass
+    if (S.power > 0) {
+      S.power -= dt
+      if (S.power <= 0) powerBack()
+      else updateLamp()
+    }
     if (S.phase === 'pantry') {
       if (online()) {
         S.t = ctx.net.remaining()
@@ -691,12 +1045,7 @@ export function createCooking(ctx) {
       if (S.fire) {
         S.fire.t -= dt
         for (let i = 0; i < 3; i++) fx.spawn({ x: own.x + rnd(-0.8, 0.8), y: 1.9, z: own.z + rnd(-0.5, 0.5), vx: rnd(-0.3, 0.3), vy: rnd(1.5, 3.5), vz: rnd(-0.3, 0.3), life: rnd(0.5, 1), size: rnd(0.5, 1.1), size2: 0.1, color: ['#ff6a00', '#ffb02e', '#ff3d00'][i % 3], additive: true, alpha: 0.9 })
-        if (S.fire.t <= 0) {
-          S.fire.b.remove()
-          S.fire = null
-          S.penalty += 0.1
-          ui.toast('The fire scorched your dish!', 'bad')
-        }
+        if (S.fire.t <= 0) fireDone(true)
       }
       if (S.cookT <= 0) {
         closeMg()
@@ -718,25 +1067,35 @@ export function createCooking(ctx) {
   }
 
   function prompt() {
-    if (!S.active || S.mg) return null
+    if (!S.active) return null
     const p = ctx.playerPos()
+    if (S.phase === 'cook' && S.fire) return firePrompt(p) // the fire comes first, even mid-minigame
+    if (S.mg) return null
     if (S.phase === 'pantry') {
-      for (const c of K.crates) if (Math.hypot(p.x - (c.x), p.z - c.z) < 3.2) return { name: c.name, action: 'Browse' }
+      for (const c of K.crates) if (Math.hypot(p.x - c.x, p.z - c.z) < 3.2) return { name: c.name, action: 'Browse' }
     } else if (S.phase === 'cook' && S.step < 4) {
-      if (Math.hypot(p.x - (own.x), p.z - (own.z + 1.5)) < 4.2) return { name: STEPS[S.step], action: STEP_ACT[S.step] }
+      if (Math.hypot(p.x - own.x, p.z - (own.z + 1.5)) < 4.2) return { name: STEPS[S.step], action: STEP_ACT[S.step] }
+    } else if (S.phase === 'cook' && S.carrying) {
+      if (Math.hypot(p.x - K.pass.x, p.z - (K.pass.z + 1.2)) < 3) return { name: 'THE PASS', action: STEP_ACT[4] }
     }
     return null
   }
 
   function interact() {
-    if (!S.active || S.mg) return
+    if (!S.active) return
     const p = ctx.playerPos()
+    if (S.phase === 'cook' && S.fire) {
+      if (firePrompt(p)) fireAction()
+      return
+    }
+    if (S.mg) return
     if (S.phase === 'pantry') {
-      const c = K.crates.find((c) => Math.hypot(p.x - (c.x), p.z - c.z) < 3.2)
+      const c = K.crates.find((c) => Math.hypot(p.x - c.x, p.z - c.z) < 3.2)
       if (c) openCrate(c)
     } else if (S.phase === 'cook' && prompt()) {
       sfx.click()
-      ;[chopGame, cookMenu, seasonGame, plateGame][S.step]()
+      if (S.carrying) serveAtPass()
+      else [chopGame, cookMenu, seasonGame, plateGame][S.step]()
     }
   }
 

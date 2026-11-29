@@ -175,3 +175,89 @@ export function createNet() {
   }
   return api
 }
+
+// The shared plaza (backend PlazaRoom, `plaza`): everyone in the plaza sees the same velvet-rope
+// line, the NOW CALLING board, each other and each other's fun buttons. It is also the save channel:
+// the client keeps NO progress in the browser; a signed-in player's progress lives only on the server
+// (`progress` on join, `saveProgress` snapshots). Guests (and an offline session) keep theirs for the
+// page only. Reconnects on its own while the page is open.
+export function createPlazaNet() {
+  let room = null
+  let connecting = false
+  let retryT = 0
+  let lastOpts = null
+  const handlers = {}
+  const fire = (type, msg) => (handlers[type] || []).forEach((fn) => fn(msg))
+  const api = {
+    get online() {
+      return !!room
+    },
+    get sessionId() {
+      return room?.sessionId
+    },
+    on(type, fn) {
+      ;(handlers[type] ||= []).push(fn)
+    },
+    async connect(opts) {
+      lastOpts = opts
+      if (room || connecting) return !!room
+      connecting = true
+      try {
+        const o = { ...opts(), token: bloxity.getAuthToken() || undefined, partyKey: '' }
+        const party = bloxity.canResolveServer() ? await bloxity.getPartyLaunch() : null
+        if (party && !party.managed && party.roomKey) o.partyKey = String(party.roomKey)
+        const url = bloxity.canResolveServer() ? (await bloxity.resolveServerEndpoint(bloxity.getUserId())).endpoint : import.meta.env.VITE_SERVER_URL || DEFAULT_URL
+        const joined = await Promise.race([new Client(url).joinOrCreate('plaza', o), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), bloxity.canResolveServer() ? 60000 : 2500))])
+        room = joined
+        for (const t of ['progress', 'noProgress', 'serverError', 'ticket', 'calling', 'fx', 'boards', 'lineTimeout', 'reported']) room.onMessage(t, (m) => fire(t, m))
+        room.onLeave(() => {
+          if (room !== joined) return // replaced by reconnect()
+          room = null
+          fire('left')
+          api.retry()
+        })
+        room.onError?.(() => {})
+        room.send('load') // handlers are on: the server answers with the save + the boards
+        fire('joined')
+        return true
+      } catch {
+        api.retry()
+        return false
+      } finally {
+        connecting = false
+      }
+    },
+    // Leave and join again (a sign-in / sign-out: the server then answers with that account's save).
+    reconnect(opts) {
+      const r = room
+      room = null
+      if (r) {
+        try {
+          r.leave()
+        } catch {}
+      }
+      return api.connect(opts || lastOpts)
+    },
+    retry() {
+      clearTimeout(retryT)
+      retryT = setTimeout(() => lastOpts && api.connect(lastOpts), 15000)
+    },
+    send: (type, msg) => {
+      try {
+        room?.send(type, msg)
+      } catch {}
+    },
+    line: () => (room ? [...room.state.line] : []),
+    callNo: () => room?.state?.callNo ?? 0,
+    // Every other plaza player: [{ id, name, x, y, z, yaw, speed, away, hat, apron }]
+    others() {
+      const out = []
+      room?.state?.players?.forEach((p, id) => {
+        if (id !== room.sessionId) out.push({ id, name: p.name, x: p.x, y: p.y, z: p.z, yaw: p.yaw, speed: p.speed, away: p.away, hat: p.hat, apron: p.apron })
+      })
+      return out
+    },
+    name: (id) => room?.state?.players?.get(id)?.name ?? '',
+  }
+  return api
+}

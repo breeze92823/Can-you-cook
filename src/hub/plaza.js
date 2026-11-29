@@ -1,6 +1,7 @@
 import {
   AdditiveBlending,
   BoxGeometry,
+  CanvasTexture,
   Color,
   ConeGeometry,
   CylinderGeometry,
@@ -39,6 +40,9 @@ import { canvasTex, carpetTex, chevronSprite, glowTex, liveTex, paintFacade, pai
 export const PLAZA = { minX: -44, maxX: 44, minZ: -42, maxZ: 40 }
 export const QUEUE = { x: 0, z0: -33.4, gap: 1.7, max: 15, door: { x: -9, z: -41 }, entrance: { x: 0, z: -3.6 }, boothZ: -36.4 }
 export const FOUNTAIN = { x: 12, z: 8, r: 5.4 }
+// Free-play stalls by the line (players may leave the carpet while their place is held).
+export const PRACTICE_SPOT = { x: -16, z: -25 } // Practice Kitchen: any minigame, no penalty
+export const CHALLENGE_SPOT = { x: 16, z: -26 } // Mini Challenges + their leaderboard
 export const slotPos = (i) => ({ x: QUEUE.x, z: QUEUE.z0 + i * QUEUE.gap })
 
 export const OBSTACLES = [] // circles (x, z, r) the wandering crowd steers around
@@ -661,6 +665,70 @@ export function buildPlaza(scene, fx) {
     root.add(med)
   }
 
+  // --- free-play stalls: Practice Kitchen + Mini Challenges (with a live leaderboard) -------------------------
+  function stall(spot, title, bg, fg) {
+    const g = new Group()
+    g.position.set(spot.x, 0, spot.z)
+    g.rotation.y = spot.x < 0 ? Math.PI / 2 : -Math.PI / 2 // facing the carpet
+    root.add(g)
+    put(g, new BoxGeometry(5, 1.1, 1.6), std('#f4efe6', { roughness: 0.5 }), 0, 0.55, 0)
+    put(g, new BoxGeometry(5.2, 0.12, 1.8), std('#2b2b33', { roughness: 0.3 }), 0, 1.16, 0, false)
+    put(g, new BoxGeometry(5.4, 0.25, 2.4), std(bg), 0, 3.7, -0.2)
+    for (const x of [-2.4, 2.4]) put(g, new BoxGeometry(0.16, 3.6, 0.16), std('#e8b83a', { metalness: 0.6, roughness: 0.3 }), x, 1.85, -0.6)
+    const sign = new Mesh(new PlaneGeometry(4.6, 1.0), new MeshStandardMaterial({ map: signTex(title, { w: 640, h: 140, bg, fg, border: '#e8b83a' }), emissive: '#fff', emissiveIntensity: 0.35 }))
+    sign.material.emissiveMap = sign.material.map
+    sign.position.set(0, 4.45, 0.95)
+    g.add(sign)
+    solidBox(2.5, 0.6, 0.8, spot.x, 0.6, spot.z)
+    ob(spot.x, spot.z, 2.6)
+    return g
+  }
+  const prac = stall(PRACTICE_SPOT, 'PRACTICE KITCHEN', '#1f8a4c', '#ffffff')
+  put(prac, new CylinderGeometry(0.45, 0.4, 0.25, 16), std('#2a2a2e', { metalness: 0.6, roughness: 0.4 }), -1.4, 1.35, 0) // pan
+  put(prac, new BoxGeometry(1.2, 0.08, 0.7), std('#c98a4a'), 0.2, 1.26, 0) // board
+  put(prac, new CylinderGeometry(0.12, 0.12, 0.35, 10), std('#ffffff'), 1.6, 1.4, 0.1) // salt
+  put(prac, new CylinderGeometry(0.4, 0.4, 0.04, 20), std('#ffffff'), 1.0, 1.24, -0.2) // plate
+  const chal = stall(CHALLENGE_SPOT, 'MINI CHALLENGES', '#6a2bd6', '#ffe27a')
+  // the leaderboard behind the counter (redrawn by setBoards)
+  const bc = document.createElement('canvas')
+  bc.width = 512
+  bc.height = 512
+  const boardTex = new CanvasTexture(bc)
+  const boardMesh = new Mesh(new PlaneGeometry(3.6, 3.6), new MeshStandardMaterial({ map: boardTex, emissive: '#fff', emissiveMap: boardTex, emissiveIntensity: 0.5 }))
+  boardMesh.position.set(0, 3.3, -1.05)
+  boardMesh.rotation.y = 0
+  chal.add(boardMesh)
+  put(chal, new BoxGeometry(3.9, 3.9, 0.15), std('#14141c'), 0, 3.3, -1.15)
+  function setBoards(boards = {}, names = {}) {
+    const g = bc.getContext('2d')
+    g.fillStyle = '#14122a'
+    g.fillRect(0, 0, 512, 512)
+    g.textAlign = 'left'
+    let y = 46
+    for (const [id, title] of Object.entries(names)) {
+      g.fillStyle = '#ffe27a'
+      g.font = '700 38px Fredoka, "Arial Black", sans-serif'
+      g.fillText(title, 22, y)
+      y += 10
+      const rows = (boards[id] || []).slice(0, 5)
+      g.font = '600 30px Fredoka, Arial, sans-serif'
+      if (!rows.length) {
+        g.fillStyle = '#9aa0c8'
+        g.fillText('Be the first!', 30, (y += 38))
+      }
+      rows.forEach((r, i) => {
+        y += 38
+        g.fillStyle = i === 0 ? '#ffd23a' : '#ffffff'
+        g.fillText(`${i + 1}. ${String(r.name).slice(0, 14)}`, 30, y)
+        g.textAlign = 'right'
+        g.fillText(r.label ?? String(r.value), 490, y)
+        g.textAlign = 'left'
+      })
+      y += 50
+    }
+    boardTex.needsUpdate = true
+  }
+
   // --- sun-dust motes ----------------------------------------------------------------------------------------------------------
   let dust = 0
   updaters.push((dt, t, focus) => {
@@ -674,6 +742,7 @@ export function buildPlaza(scene, fx) {
   return {
     root,
     callNo,
+    setBoards,
     // The join sign + ring only show while the player is free to join (not while queued or in a cutscene).
     setJoinVisible(v) {
       joinGroup.visible = v

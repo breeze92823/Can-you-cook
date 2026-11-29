@@ -1,4 +1,5 @@
 import {
+  BoxGeometry,
   CanvasTexture,
   CircleGeometry,
   ConeGeometry,
@@ -24,12 +25,12 @@ import { label } from '../propkit.js'
 import { initAudio, installAudioUnlock, isMuted, setFountainDistance, setMood, setMuted, sfx } from './audio.js'
 import { addApron, addHat, removeApron } from './accessories.js'
 import { createCrowd } from './npcs.js'
-import { FOUNTAIN, PLAZA, QUEUE, buildPlaza, slotPos } from './plaza.js'
+import { CHALLENGE_SPOT, FOUNTAIN, PLAZA, PRACTICE_SPOT, QUEUE, buildPlaza, slotPos } from './plaza.js'
 import { createParticles } from './particles.js'
 import { createUI } from './ui.js'
 import { CORR, HOLD, KITCHEN, buildStages } from './stages.js'
 import { createCooking } from './cooking.js'
-import { createNet, verifyRewardOnServer } from './net.js'
+import { createNet, createPlazaNet, verifyRewardOnServer } from './net.js'
 import * as bloxity from '../bloxity.js'
 
 // The hub: plaza + crowd + the whole "join the line -> register" flow, the HUD
@@ -51,8 +52,6 @@ const SHOP = [
   { id: 'hat_gold', name: 'Golden Toque', icon: '👑', price: 600, desc: 'The shiniest hat in town.', hat: 'golden' },
   { id: 'skip', name: 'Line Skipper', icon: '⏩', price: 400, desc: 'Skip Line is free forever.' },
   { id: 'x2', name: '2x Wins', icon: '💰', price: 500, desc: 'Double every Win you earn.' },
-  { id: 'judge', name: 'Judge Pass', icon: '🧑‍⚖️', price: 350, desc: 'Unlocks the Be a Judge button.' },
-  { id: 'chaos', name: 'Chaos Pass', icon: '🔥', price: 450, desc: 'Unlocks the Start Chaos button.' },
 ]
 const PLAYTIME = [
   { t: 30, c: 20 },
@@ -85,10 +84,21 @@ const PRACTICE_CAP = 60 // Wins per day from practice
 
 export async function createHub({ scene, camera, renderer, getAvatar }) {
   // --- save ----------------------------------------------------------------------------
-  let save = { coins: 62, owned: {}, hat: null, daily: 0, stats: {}, awards: {}, contestant: 789, xp: 0, level: 1, apron: false, failStreak: 0, pb: {}, prac: { d: '', earned: 0 } }
+  // Progress lives ONLY on the game server (backend PlazaRoom `saveProgress`, Mongo `chefs`): nothing
+  // is kept in the browser. A signed-in player's save arrives with `progress` once the plaza room
+  // answers; a guest (or an offline session) keeps a fresh save for this page only.
+  const fresh = () => ({ coins: 0, owned: {}, hat: null, daily: 0, stats: {}, awards: {}, contestant: 789, xp: 0, level: 1, apron: false, failStreak: 0, pb: {}, prac: { d: '', earned: 0 }, chal: {} })
+  let save = fresh()
   try {
-    save = { ...save, ...JSON.parse(localStorage.getItem(SAVE_KEY) || '{}') }
+    localStorage.removeItem(SAVE_KEY) // an old browser save from earlier builds: never read, never written
   } catch {}
+  const lobby = createPlazaNet() // the shared plaza room (line, calls, players, fun buttons, save)
+  let saveState = 'waiting' // waiting (no answer yet) | server (signed in: saved) | page (guest/offline/error: not saved)
+  let saveTimer = 0
+  const pushSave = () => {
+    saveTimer = 0
+    if (saveState === 'server') lobby.send('saveProgress', save)
+  }
   // Boxity leaderboards: debounced so a coin pickup streak sends one submit, not dozens.
   let reportTimer = 0
   const reportScores = () => {
@@ -102,11 +112,10 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   window.addEventListener('pagehide', reportScores)
   bloxity.subscribeAuth((s) => s.ready && reportScores())
   const persist = () => {
-    try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify(save))
-    } catch {}
+    if (saveState === 'server' && !saveTimer) saveTimer = setTimeout(pushSave, 1600)
     if (!reportTimer) reportTimer = setTimeout(reportScores, 8000)
   }
+  window.addEventListener('pagehide', () => saveTimer && pushSave())
   const stat = (k, n = 1) => {
     save.stats[k] = (save.stats[k] || 0) + n
     for (const a of AWARDS) {
@@ -147,6 +156,45 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     return true
   }
   ui.setCoins(save.coins, true)
+
+  // --- the shared plaza room: save channel + shared line + other players --------------------------
+  function applySave() {
+    ui.setCoins(save.coins, true)
+    ui.setXp(save.level, save.xp / xpNeed(save.level))
+    updatePrices()
+    applyCosmetics(getAvatar())
+    ui.setBang(claimable())
+    sendLook()
+  }
+  lobby.on('progress', (doc) => {
+    save = { ...fresh(), ...doc }
+    saveState = 'server'
+    applySave()
+    ui.toast('Progress loaded', 'good')
+  })
+  lobby.on('noProgress', () => {
+    // Signed in with no save yet: start saving this session's fresh progress. Guests: page only.
+    saveState = bloxity.getUserId() ? 'server' : 'page'
+    if (saveState === 'server') pushSave()
+  })
+  lobby.on('serverError', () => {
+    saveState = 'page' // the save could not be read: never overwrite it
+    ui.toast('Could not load your save - progress this session will not be saved', 'bad')
+  })
+  const sendLook = () => lobby.send('look', { hat: save.hat || '', apron: !!save.apron })
+  const lobbyOpts = () => ({ name: (save.chefName ||= (bloxity.getUserId() && bloxity.displayName()) || 'Chef_' + Math.floor(1000 + Math.random() * 9000)), hat: save.hat || '', apron: !!save.apron })
+  lobby.connect(lobbyOpts).then((ok) => {
+    if (!ok && saveState === 'waiting') saveState = 'page'
+  })
+  // A sign-in / sign-out mid-session reloads the matching save.
+  let authUser = bloxity.getUserId()
+  bloxity.subscribeAuth(() => {
+    const u = bloxity.getUserId()
+    if (u === authUser) return
+    authUser = u
+    saveState = 'waiting'
+    lobby.reconnect(lobbyOpts)
+  })
 
   // Chef XP: every action earns some, so even a failed audition levels you up.
   const xpNeed = (lv) => 100 + (lv - 1) * 60
@@ -223,8 +271,11 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   let regToken = 0
   let qFree = false // in line but roaming: the place is held
   let qForced = false // called back to the carpet at #3
+  let qLostT = 0 // online: seconds queued without a place in the server's line (dropped -> back to free)
 
-  const playerIdx = () => line.findIndex((e) => e.player)
+  // Online the line order is the server's (shared by everyone in the plaza); offline it is local.
+  const playerIdx = () => (lobby.online ? lobby.line().indexOf(lobby.sessionId) : line.findIndex((e) => e.player))
+  const lineLen = () => (lobby.online ? lobby.line().length : line.length)
   const inLane = (x, z) => Math.abs(x) < 1.3 && z < -3.2
 
   function routeNpc(n, i) {
@@ -307,8 +358,10 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     qFree = false
     qForced = false
     drive.idx = -1
-    if (front) line.unshift({ player: true })
+    if (lobby.online) lobby.send('joinLine')
+    else if (front) line.unshift({ player: true })
     else line.push({ player: true })
+    qLostT = 0
     stat('joined')
     sfx.join()
     ui.toast('You joined the line!', 'good')
@@ -318,7 +371,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   }
 
   function leaveLine(teleport = true) {
-    const i = playerIdx()
+    lobby.send('leaveLine')
+    const i = line.findIndex((e) => e.player)
     if (i >= 0) line.splice(i, 1)
     if (teleport) {
       resetPlayer({ x: 0, y: SPAWN.y, z: -0.4 }, 0)
@@ -380,9 +434,24 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   }
 
   const showLine = (v) => line.forEach((e) => e.npc && (e.npc.group.visible = v))
+  let ticket = 0 // contestant number from the plaza server's desk call (0 = offline)
+  lobby.on('ticket', (m) => (ticket = m.no))
+  lobby.on('calling', (m) => {
+    plaza.callNo.set(m.no)
+    callNum = m.no
+    sfx.ding() // the bell: everyone in the line steps forward
+  })
+  lobby.on('lineTimeout', () => {
+    if (mode === 'queue') {
+      leaveLine(false)
+      ui.toast('You took too long at the front - you left the line', 'bad')
+    }
+  })
   async function registration() {
     const tok = ++regToken
     mode = 'register'
+    ticket = 0
+    lobby.send('atDesk')
     ui.setLine(false)
     ui.setPrompt(false)
     setView(0, 0.14, 4.6)
@@ -398,8 +467,14 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       const pick_ = await ask('Who taught you to cook?', answers, 7.9, tok)
       await say(reactions[pick_], tok)
       await wait(900, tok)
-      const no = save.contestant
-      save.contestant++
+      // Online the number comes from the shared NOW CALLING board (the server's desk); offline it is local.
+      for (let i = 0; i < 20 && lobby.online && !ticket; i++) await wait(100, tok)
+      const no = ticket || save.contestant
+      save.contestant = no + 1
+      if (!ticket) {
+        callNum = no
+        plaza.callNo.set(no)
+      }
       persist()
       await say(`You're contestant #${no}. Good luck in there!`, tok)
       sfx.ding()
@@ -414,6 +489,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       fx.confetti(player.position.x, 2.2, player.position.z, 90)
       sfx.fanfare()
       sfx.confetti()
+      lobby.send('registered') // the shared line moves up
       // walk to the studio door
       mode = 'enter'
       drive.walk = [{ x: -6.4, z: -33.3 }, { x: QUEUE.door.x, z: -40.0 }]
@@ -621,6 +697,12 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   const remotes = new Map() // sessionId -> Npc driven by that player's relayed pose
   const cooking = createCooking({
     ui, sfx, fx, stages, crowd, ox0: 0, net,
+    // World point -> screen pixels (the power cut's lit circle sits on your station).
+    project: (x, y, z) => {
+      const v = new Vector3(x, y, z).project(camera)
+      if (v.z > 1) return null
+      return { x: (v.x * 0.5 + 0.5) * window.innerWidth, y: (-v.y * 0.5 + 0.5) * window.innerHeight }
+    },
     releasePlayer: () => (player.locked = false),
     lockPlayer: () => (player.locked = true),
     teleport: tele, setView, fadeTo,
@@ -703,6 +785,15 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
         ui.toast(`${o.name} joined your group (${net.seatCount()}/8)`)
       }
       Object.assign(n.remote, { x: o.x, y: o.y, z: o.z, yaw: o.yaw, speed: o.speed })
+      // Holding room: each contestant's own mini-timer floats over their head (0:00 once Ready).
+      if (mode === 'holding' && !called) {
+        n.timer = o.ready ? 0 : holdT
+        setTimerTag(n)
+      } else if (n.tt) {
+        n.group.remove(n.tt)
+        n.tt = null
+        n.ttSec = null
+      }
     }
     for (const [id, n] of remotes) {
       if (!seen.has(id)) {
@@ -710,6 +801,260 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
         remotes.delete(id)
         ui.toast('A chef left the lobby')
       }
+    }
+  }
+
+  // --- other players in the plaza (plaza room) ------------------------------------------------------
+  const plazaRemotes = new Map() // plaza sessionId -> Npc driven by that player's relayed pose
+  let plazaPoseT = 0
+  let wasAway = null
+  const HAT_OF = (id) => SHOP.find((s) => s.id === id)?.hat ?? null
+  function clearPlazaRemotes() {
+    for (const n of plazaRemotes.values()) crowd.remove(n)
+    plazaRemotes.clear()
+  }
+  function syncPlaza(dt) {
+    if (!lobby.online) {
+      if (plazaRemotes.size) clearPlazaRemotes()
+      return
+    }
+    const here = inPlaza()
+    if (here !== !wasAway) {
+      wasAway = !here
+      lobby.send('away', { away: !here })
+    }
+    if (here && (plazaPoseT -= dt) <= 0) {
+      plazaPoseT = 0.1
+      const p = player.renderPosition
+      lobby.send('pose', { x: p.x, y: p.y, z: p.z, yaw: player.facing, speed: Math.hypot(player.velocity.x, player.velocity.z) })
+    }
+    const seen = new Set()
+    if (here) {
+      for (const o of lobby.others()) {
+        if (o.away) continue
+        seen.add(o.id)
+        let n = plazaRemotes.get(o.id)
+        const look = o.hat + (o.apron ? '+apron' : '')
+        if (n && n.look !== look) {
+          crowd.remove(n)
+          plazaRemotes.delete(o.id)
+          n = null
+        }
+        if (!n) {
+          n = crowd.spawn({ name: o.name, x: o.x, z: o.z, yaw: o.yaw, look: { noAcc: true, apron: false } })
+          n.look = look
+          n.plazaId = o.id
+          if (HAT_OF(o.hat)) addHat(n.avatar, HAT_OF(o.hat), '#e63946')
+          if (o.apron) addApron(n.avatar)
+          n.remote = { x: o.x, y: o.y, z: o.z, yaw: o.yaw, speed: 0 }
+          plazaRemotes.set(o.id, n)
+          bloxity.playerInRoom?.(o.name)
+        }
+        Object.assign(n.remote, { x: o.x, y: o.y, z: o.z, yaw: o.yaw, speed: o.speed })
+      }
+    }
+    for (const [id, n] of plazaRemotes) {
+      if (!seen.has(id)) {
+        crowd.remove(n)
+        plazaRemotes.delete(id)
+      }
+    }
+  }
+  lobby.on('fx', (m) => {
+    const name = lobby.name(m.from)
+    if (!inPlaza() || muted.has(name)) return
+    const n = plazaRemotes.get(m.from)
+    const p = player.renderPosition
+    if (m.kind === 'kill') {
+      killAll(true)
+      floater('💫', p.x, p.y + 2.6, p.z, 1.1, 1.5)
+      ui.toast(`${name} knocked everyone out! 😈`)
+    } else if (m.kind === 'scare') {
+      scareAll(true)
+      floater('😱', p.x, p.y + 2.8, p.z, 1.2, 1.6)
+    } else if (m.kind === 'emoji' && n && m.e) floater(m.e, n.x, 2.9, n.z, 1.6, 2)
+    else if (m.kind === 'tomato') startRain(3, 24)
+    else if (m.kind === 'chaos') {
+      startChaos(true)
+      ui.toast(`🔥 ${name} started CHAOS! 🔥`, 'bad')
+    } else if (m.kind === 'shuffle') shuffle(true)
+  })
+  lobby.on('boards', (b) => {
+    boards = b || {}
+    drawBoards()
+  })
+
+  // --- mini challenges (played while queued; shared leaderboard on the plaza server) -------------
+  const CHALLENGES = [
+    { id: 'chop10', name: 'Chop 10 Carrots', icon: '\u{1F955}', desc: 'Ten clean chops in the green, as fast as you can.', fmt: (v) => v.toFixed(2) + 's', lower: true },
+    { id: 'stir', name: 'Perfect Stir', icon: '\u{1F963}', desc: 'Hold the stir in the green for as long as you can (15 s).', fmt: (v) => v.toFixed(1) + 's', lower: false },
+  ]
+  let boards = {}
+  function drawBoards() {
+    const rows = {}
+    const names = {}
+    for (const c of CHALLENGES) {
+      names[c.id] = c.name
+      const list = lobby.online ? boards[c.id] || [] : save.chal?.[c.id] != null ? [{ name: 'You', value: save.chal[c.id] }] : []
+      rows[c.id] = list.map((r) => ({ ...r, label: c.fmt(r.value) }))
+    }
+    plaza.setBoards(rows, names)
+  }
+  drawBoards()
+  function challengeDone(c, value) {
+    const old = save.chal?.[c.id]
+    const better = old == null || (c.lower ? value < old : value > old)
+    save.chal = { ...(save.chal || {}), ...(better ? { [c.id]: value } : {}) }
+    lobby.send('challenge', { id: c.id, value })
+    addXp(3)
+    stat('challenges')
+    let got = 0
+    if (better) {
+      const today = new Date().toDateString()
+      if (save.prac.d !== today) save.prac = { d: today, earned: 0 }
+      const give = Math.max(0, Math.min(6, PRACTICE_CAP - save.prac.earned))
+      save.prac.earned += give
+      got = give ? addCoins(give) : 0
+      sfx.fanfare()
+    } else sfx.ding()
+    ui.toast(`${c.name}: ${c.fmt(value)}${better ? ' - New best!' : ''}${got ? ' +' + got + ' Wins' : ''}`, better ? 'good' : '')
+    persist()
+    drawBoards()
+  }
+  let chalRaf = 0
+  function closeChallenge() {
+    cancelAnimationFrame(chalRaf)
+    chalRaf = 0
+    ui.mg(null)
+  }
+  function playChallenge(c) {
+    ui.closePanel()
+    if (cooking.active) return
+    let last = performance.now()
+    const loop = (fn) => {
+      const step = (now) => {
+        const dt = Math.min(0.05, (now - last) / 1000)
+        last = now
+        if (fn(dt) !== false) chalRaf = requestAnimationFrame(step)
+      }
+      chalRaf = requestAnimationFrame(step)
+    }
+    const shell = (html) => {
+      const m = ui.mg(c.name.toUpperCase(), html)
+      const x = document.createElement('button')
+      x.className = 'mgx'
+      x.textContent = '✕'
+      x.onclick = closeChallenge
+      m.querySelector('.mgp').appendChild(x)
+      return m
+    }
+    const $c = (sel) => document.querySelector('#mg ' + sel)
+    if (c.id === 'chop10') {
+      let x = 0
+      let dir = 1
+      let good = 0
+      let t0 = 0
+      shell(`<div class="mgh">Tap CHOP (or Space) with the needle in the green. 10 good chops!</div><div class="mgbar"><div class="z" style="left:40%;width:20%;background:#4cd964"></div><div class="nd" id="nd"></div></div><div class="mgrow"><div class="mgres o" id="res">0 / 10 \u{1F955}</div><button class="go" id="go">CHOP!</button></div>`)
+      loop((dt) => {
+        x += dir * dt * 1.6
+        if (x > 1) (x = 1), (dir = -1)
+        if (x < 0) (x = 0), (dir = 1)
+        const nd = $c('#nd')
+        if (!nd) return false
+        nd.style.left = x * 100 + '%'
+        if (t0) $c('#res').textContent = `${good} / 10 \u{1F955}  ${((performance.now() - t0) / 1000).toFixed(1)}s`
+      })
+      $c('#go').onclick = () => {
+        if (!t0) t0 = performance.now()
+        const ok = Math.abs(x - 0.5) < 0.1
+        if (ok) good++
+        sfx.bonk()
+        if (good >= 10) {
+          const v = (performance.now() - t0) / 1000
+          closeChallenge()
+          challengeDone(c, Math.max(2.5, v))
+        }
+      }
+    } else {
+      let v = 0.1
+      let held = 0
+      let t = 0
+      shell(`<div class="mgh">Tap STIR! (or Space) to keep the dial in the green for 15 s</div><div class="mgbar"><div class="z" style="left:42%;width:26%;background:#4cd964"></div><div class="z" style="left:88%;width:9%;background:#ff5a5a"></div><div class="nd" id="nd"></div></div><div class="mgrow"><div class="mgres o" id="res">Stir faster!</div><button class="go" id="go">STIR!</button></div>`)
+      loop((dt) => {
+        t += dt
+        v = Math.max(0, v - dt * 0.22)
+        const ok = v > 0.42 && v < 0.68
+        if (ok) held += dt
+        const nd = $c('#nd')
+        if (!nd) return false
+        nd.style.left = Math.min(1, v) * 100 + '%'
+        $c('#res').textContent = (v < 0.42 ? 'Stir faster!' : ok ? 'Perfect stir!' : 'Too fast!') + `  ${held.toFixed(1)}s / ${Math.max(0, 15 - t).toFixed(0)}s left`
+        if (t >= 15) {
+          closeChallenge()
+          challengeDone(c, Math.min(15, held))
+          return false
+        }
+      })
+      $c('#go').onclick = () => {
+        v = Math.min(1.05, v + 0.1)
+        sfx.pop()
+      }
+    }
+  }
+  // Space = the challenge's main button (same as the kitchen minigames).
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (!chalRaf || e.code !== 'Space' || e.repeat) return
+      const b = document.querySelector('#mg #go')
+      if (!b) return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      b.click()
+    },
+    true,
+  )
+  function openChallenges() {
+    if (ui.panelOpen()) return
+    const body = document.createElement('div')
+    body.style.display = 'contents'
+    for (const c of CHALLENGES) {
+      const best = save.chal?.[c.id]
+      const card = document.createElement('div')
+      card.className = 'card'
+      const top = (lobby.online ? boards[c.id] || [] : []).slice(0, 5).map((r, i) => `${i + 1}. ${String(r.name).replace(/[<>&]/g, '')} - ${c.fmt(r.value)}`).join('<br>')
+      card.innerHTML = `<div class="ci">${c.icon}</div><div class="cn o">${c.name}</div><div class="cd">${c.desc}<br><b>Your best: ${best != null ? c.fmt(best) : '-'}</b></div><div class="cd" style="text-align:left">${top || (lobby.online ? 'No scores yet - be the first!' : 'Leaderboard offline')}</div>`
+      const b = document.createElement('button')
+      b.textContent = 'Play'
+      b.onclick = () => playChallenge(c)
+      card.appendChild(b)
+      body.appendChild(card)
+    }
+    ui.panel('Mini Challenges', body)
+  }
+
+  // --- holding-room practice stations (chop, stir, season, plate: no penalty) ---------------------------
+  const holdStations = [
+    { kind: 'chop', name: 'Chop', icon: '\u{1F52A}', x: HOLD.ox - 16, z: 6 },
+    { kind: 'stir', name: 'Stir', icon: '\u{1F963}', x: HOLD.ox - 16, z: 0 },
+    { kind: 'season', name: 'Season', icon: '\u{1F9C2}', x: HOLD.ox - 16, z: -6 },
+    { kind: 'plate', name: 'Plate', icon: '\u{1F37D}', x: HOLD.ox + 16, z: 4 },
+  ]
+  {
+    const counter = new MeshStandardMaterial({ color: '#f4efe6', roughness: 0.5 })
+    const top = new MeshStandardMaterial({ color: '#2b2b33', roughness: 0.3 })
+    for (const h of holdStations) {
+      const g = new Group()
+      g.position.set(h.x, 0, h.z)
+      const base = new Mesh(new BoxGeometry(1.6, 1.0, 1.6), counter)
+      base.position.y = 0.5
+      base.castShadow = base.receiveShadow = true
+      const slab = new Mesh(new BoxGeometry(1.75, 0.1, 1.75), top)
+      slab.position.y = 1.05
+      const tag = label(`${h.icon} PRACTICE ${h.name.toUpperCase()}`, 0.42, { color: '#ffffff', outline: '#10101a', font: '700 56px Fredoka, "Arial Black", sans-serif', outlineWidth: 12, pad: 12 })
+      tag.position.y = 2.3
+      g.add(base, slab, tag)
+      scene.add(g)
     }
   }
 
@@ -798,12 +1143,28 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       // Online, the walk starts for the whole group when the server's call ends, wherever you stand.
       const atDoor = Math.hypot(player.position.x - HOLD.door.x, player.position.z - HOLD.door.z) < 3.4
       // Skip Time buyers are first through the door: they go in as soon as it opens.
-      if ((atDoor || (ready && doorOpen >= 1) || (net.online && ['walk', 'reveal'].includes(net.phase()))) && mode === 'holding') cutscene()
+      if ((atDoor || (ready && doorOpen >= 1) || (net.online && ['walk', 'reveal', 'pantry', 'cook'].includes(net.phase()))) && mode === 'holding') cutscene()
     }
   }
 
+  const T_WALK = 26 // server walk phase (backend audition.ts T.walk), seconds before scale
   async function cutscene() {
     const tok = ++regToken
+    // Online the cutscene is fitted to the server's clock so everyone lands in the kitchen for the
+    // shared reveal: walk speed and the sweep shrink to the time left; offline it plays in full.
+    let budget = Infinity
+    if (net.online) {
+      const ph = net.phase()
+      budget = ph === 'called' ? net.remaining() + T_WALK * net.scale() : ph === 'walk' ? net.remaining() : 0
+    }
+    const FIXED = 3.2 // fades + door
+    let sweepDur = 6.5
+    let walkDur = (CORR.end.z + 3 - CORR.start.z) / -3.3
+    if (budget < FIXED + sweepDur + walkDur) {
+      walkDur = Math.max(1.2, Math.min(walkDur, budget - FIXED - 2.5))
+      sweepDur = Math.max(0, Math.min(6.5, budget - FIXED - walkDur))
+    }
+    cam.sweepDur = sweepDur
     mode = 'cutscene'
     player.locked = true
     ui.vote(false)
@@ -818,7 +1179,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     cam.mode = 'follow'
     ui.fade(false)
     ui.caption('BACKSTAGE', 3500)
-    await walkPlayer([{ x: CORR.end.x, z: CORR.end.z + 3 }], 3.3)
+    await walkPlayer([{ x: CORR.end.x, z: CORR.end.z + 3 }], Math.abs(CORR.end.z + 3 - CORR.start.z) / walkDur)
     if (tok !== regToken) return
     ui.caption('Take a deep breath, chef...', 3000)
     for (let i = 0; i <= 20; i++) {
@@ -839,7 +1200,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     sfx.fanfare()
     sfx.confetti()
     ui.caption('STAGE 1 - Welcome to the kitchen, chef!', 5000)
-    await sleep(6500)
+    await sleep(sweepDur * 1000)
     if (tok !== regToken) return
     cam.mode = null
     setView(0, 0.38, 11)
@@ -886,7 +1247,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
         <div class="col">
           ${bar('Mystery ingredient', r.cats.mystery)}${bar('Technique', r.cats.technique)}${bar('Presentation + speed', r.cats.presentation)}
           <div class="steps4">${['chop', 'cook', 'season', 'plate'].map((k) => `<span class="${r.q[k] >= 0.9 ? 'g' : r.q[k] >= 0.6 ? 'y' : 'r'}">${k} ${pct(r.q[k])}%</span>`).join('')}</div>
-          <div class="tip">\u{1F4A1} <b>Judge tip (${r.tip[0]} ${weakPct}%):</b> ${r.tip[1]}</div>
+          <div class="tip">\u{1F4A1} ${weakPct >= 90 ? '<b>Judges:</b> Flawless technique on every step - keep cooking like that!' : `<b>Judge tip (${r.tip[0]} ${weakPct}%):</b> ${r.tip[1]}`}</div>
           ${assist}
         </div>
         <div class="col">
@@ -962,8 +1323,12 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   function throwT() {
     if (cooking.phase !== 'wait') return
     const p = player.renderPosition
-    const x = p.x + rnd(-4, 5)
-    const z = p.z + rnd(-6, 4)
+    // Cosmetic tomatoes at the other contestants on the balcony (a random spot when alone).
+    const others = [...remotes.values()]
+    const tg = others.length ? pick(others) : null
+    const x = tg ? tg.x + rnd(-0.4, 0.4) : p.x + rnd(-4, 5)
+    const z = tg ? tg.z + rnd(-0.4, 0.4) : p.z + rnd(-6, 4)
+    if (tg) tg.scare(0.6)
     fx.splat(x, p.y + 1, z)
     sfx.splat()
     stat('splats')
@@ -981,7 +1346,12 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
 
   // --- HUD actions ----------------------------------------------------------------------------------------------------
   const named = () => crowd.all.filter((n) => n.name)
-  function killAll() {
+  const inPlaza = () => ['free', 'queue', 'register', 'enter'].includes(mode)
+  // Fun buttons are cosmetic only (never scores, timers or places): in the plaza everyone sees them
+  // through the plaza room; a muted player's are ignored.
+  const relay = (kind, extra) => inPlaza() && lobby.send('fx', { kind, ...extra })
+  function killAll(remote = false) {
+    if (!remote) relay('kill')
     sfx.kill()
     named().forEach((n, i) =>
       setTimeout(() => {
@@ -992,9 +1362,10 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
         }
       }, i * 45),
     )
-    ui.toast('Everyone is out cold! 😈')
+    if (!remote) ui.toast(named().length ? 'Everyone is out cold! 😈' : 'Nobody around to knock over... 😈')
   }
-  function scareAll() {
+  function scareAll(remote = false) {
+    if (!remote) relay('scare')
     for (let i = 0; i < 3; i++) setTimeout(() => sfx.squeak(), i * 140)
     for (const n of named()) {
       n.scare(2.8)
@@ -1005,7 +1376,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       }
     }
     stat('scares')
-    ui.toast('Boo! 💀')
+    if (!remote) ui.toast('Boo! 💀')
   }
   let emojiCd = 0
   const EMOJIS = ['😀', '😂', '😎', '🤩', '😍', '🥳', '🤯', '😭', '🔥', '❤️', '👍', '🍳', '🤤', '😱']
@@ -1013,30 +1384,38 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     if (emojiCd > 0) return
     emojiCd = 0.25
     sfx.pop()
-    floater(pick(EMOJIS), player.renderPosition.x, 2.9, player.renderPosition.z, 1.6, 2)
+    const e = pick(EMOJIS)
+    floater(e, player.renderPosition.x, 2.9, player.renderPosition.z, 1.6, 2)
+    relay('emoji', { e })
   }
-  function shuffle() {
+  // Shuffle Line is a show, not a reorder: everyone on the carpet hops in a puff of smoke, and
+  // nobody's place in the line ever changes.
+  function shuffle(remote = false) {
+    if (!remote) relay('shuffle')
     sfx.whoosh()
-    for (let i = line.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1))
-      ;[line[i], line[j]] = [line[j], line[i]]
+    for (const n of named()) {
+      if (Math.abs(n.x) < 3 && n.z < -3) {
+        n.scare(1.2)
+        fx.poof(n.x, 1, n.z, { count: 5, color: '#cfe8ff', size: 0.7 })
+      }
     }
-    for (const e of line) if (e.npc) fx.poof(e.npc.x, 1, e.npc.z, { count: 5, color: '#cfe8ff', size: 0.7 })
-    stat('shuffles')
-    const i = playerIdx()
-    ui.toast(i >= 0 ? `Line shuffled! You are now #${i + 1}` : 'Line shuffled! 🔀')
-    refreshLineUI()
+    if (mode === 'queue') fx.poof(player.position.x, 1, player.position.z, { count: 6, color: '#cfe8ff', size: 0.7 })
+    if (!remote) {
+      stat('shuffles')
+      ui.toast('Line shuffled! 🔀 (Just for fun - nobody loses their place)')
+    }
   }
   let chaosT = 0
-  function startChaos() {
+  function startChaos(remote = false) {
     if (chaosT > 0) return
+    if (!remote) relay('chaos')
     chaosT = 12
     ui.chaos(true)
     setMood('chaos')
     sfx.chaos()
     startRain(12, 70)
-    scareAll()
-    ui.toast('🔥 CHAOS! 🔥', 'bad')
+    scareAll(true)
+    if (!remote) ui.toast('🔥 CHAOS! 🔥', 'bad')
   }
   let judge = false
   let judgeTag = null
@@ -1096,8 +1475,6 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     else removeApron(avatar)
   }
   function updatePrices() {
-    ui.setPrice('judge', save.owned.judge ? null : SHOP.find((s) => s.id === 'judge').price)
-    ui.setPrice('chaos', save.owned.chaos ? null : SHOP.find((s) => s.id === 'chaos').price)
     refreshLineUI()
   }
 
@@ -1256,15 +1633,52 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
 
   // --- interaction + buttons ---------------------------------------------------------------------------------------------
   let target = null
+  let stallNear = null // 'practice' | 'challenge' | 'hold:<kind>'
+  const muted = new Set() // player names whose fun buttons / emojis are ignored (this session)
+  function playerCard(n) {
+    const body = document.createElement('div')
+    body.style.cssText = 'grid-column:1/-1;display:flex;flex-direction:column;gap:calc(var(--u)*1.2);align-items:center'
+    const render = () => {
+      const isMuted = muted.has(n.name)
+      body.innerHTML = `<div class="cd" style="font-size:calc(var(--u)*2.2)">${isMuted ? 'Muted: their emojis and fun buttons are hidden for you.' : 'Fun buttons and emojis from this chef show on your screen.'}</div>`
+      const row = document.createElement('div')
+      row.style.cssText = 'display:flex;gap:calc(var(--u)*1.2);flex-wrap:wrap;justify-content:center'
+      const mk = (txt, fn) => {
+        const b = document.createElement('button')
+        b.className = 'btn o'
+        b.style.cssText = 'min-height:44px;min-width:44px;padding:0 calc(var(--u)*2)'
+        b.textContent = txt
+        b.onclick = fn
+        row.appendChild(b)
+      }
+      mk(isMuted ? '🔊 Unmute' : '🔇 Mute', () => {
+        if (isMuted) muted.delete(n.name)
+        else muted.add(n.name)
+        sfx.click()
+        render()
+      })
+      for (const reason of ['Spam', 'Rude', 'Cheating']) {
+        mk('🚩 Report: ' + reason, () => {
+          const id = n.plazaId || lobby.others().find((o) => o.name === n.name)?.id
+          lobby.send('report', { id, reason })
+          ui.toast(`Reported ${n.name}. Thanks - they are muted for you too.`, 'good')
+          muted.add(n.name)
+          ui.closePanel()
+        })
+      }
+      body.appendChild(row)
+    }
+    render()
+    ui.panel(n.name, body)
+  }
   function interact() {
     if (cooking.active) return cooking.interact()
-    if (ui.panelOpen() || !target || target.down) return
-    if (target.topple()) {
-      sfx.kill()
-      fx.poof(target.x, 0.9, target.z, { count: 10, color: '#fff', speed: 2 })
-      floater('💫', target.x, 2.4, target.z, 1.1, 1.4)
-      stat('kills')
-    }
+    if (ui.panelOpen()) return
+    if (stallNear === 'practice') return openPractice()
+    if (stallNear === 'challenge') return openChallenges()
+    if (stallNear?.startsWith('hold:')) return cooking.practice(stallNear.slice(5))
+    if (!target || target.down) return
+    playerCard(target)
   }
   onKey('KeyE', interact)
   document.getElementById('prompt').addEventListener('click', interact)
@@ -1370,11 +1784,15 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   })
   $('t-rewards').onclick = openRewards
   $('t-awards').onclick = openAwards
-  for (const id of ['t-kill', 't-scare', 't-shuffle']) $(id).style.display = 'none' // nothing to hit without bots
+  $('t-kill').onclick = () => killAll()
+  $('t-scare').onclick = () => scareAll()
+  $('t-shuffle').onclick = () => shuffle()
   $('t-emoji').onclick = emoji
-  $('t-tomato').onclick = () => startRain(5, 38)
-  $('t-judge').onclick = () => gated('judge', toggleJudge, 'Be a Judge')
-  $('t-chaos').onclick = () => gated('chaos', startChaos, 'Start Chaos')
+  $('t-tomato').onclick = () => {
+    startRain(5, 38)
+    relay('tomato')
+  }
+  for (const id of ['t-judge', 't-chaos']) $(id).style.display = 'none' // Be a Judge / Start Chaos are disabled
   $('b-reset').onclick = () => {
     toPlaza()
     fx.poof(player.position.x, 1, player.position.z, { count: 14 })
@@ -1394,8 +1812,11 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     const i = playerIdx()
     if (mode !== 'queue' || i < 0) return
     if (i === 0) return ui.toast("You're already first!")
+    // Online the contestant registering at the desk keeps their turn: #2 is already next.
+    if (lobby.online && i === 1) return ui.toast("You're up next!")
     if (!save.owned.skip && !spend(SKIP_PRICE)) return
-    line.unshift(...line.splice(i, 1))
+    if (lobby.online) lobby.send('skipLine')
+    else line.unshift(...line.splice(i, 1))
     sfx.whoosh()
     sfx.coin()
     fx.sparkle(player.position.x, 1.4, player.position.z, { count: 16, color: '#7dff6a' })
@@ -1461,10 +1882,17 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
 
     // join trigger
     if (mode === 'free' && joinCooldown <= 0 && !ui.panelOpen()) {
-      if (Math.hypot(p.x - QUEUE.entrance.x, p.z - QUEUE.entrance.z) < 2.3 && line.length < QUEUE.max) joinLine()
+      if (Math.hypot(p.x - QUEUE.entrance.x, p.z - QUEUE.entrance.z) < 2.3 && lineLen() < QUEUE.max) joinLine()
     }
 
     // line logic
+    if (mode === 'queue' && lobby.online && playerIdx() < 0) {
+      // Joined but not (or no longer) in the server's line: give it a moment, then step out.
+      if ((qLostT += dt) > 4) {
+        leaveLine(false)
+        ui.toast('You lost your place in the line', 'bad')
+      }
+    } else qLostT = 0
     if (mode === 'queue') {
       const idx = playerIdx()
       const needBack = idx >= 0 && idx <= 2
@@ -1543,6 +1971,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     }
     if (mode === 'holding') holdUpdate(dt, t)
     syncRemotes(dt)
+    syncPlaza(dt)
     if (cooking.active) {
       cooking.update(dt, t)
       const K = stages.kitchen
@@ -1621,11 +2050,22 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     }
 
     // interact prompt
-    target = mode === 'free' || mode === 'queue' ? crowd.nearest(p.x, p.z, 3.6, (n) => n !== receptionist) : null
+    target = ['free', 'queue', 'holding'].includes(mode) ? crowd.nearest(p.x, p.z, 3.6, (n) => n !== receptionist && !!n.remote) : null
+    stallNear = null
+    if (mode === 'free' || (mode === 'queue' && qFree)) {
+      if (Math.hypot(p.x - PRACTICE_SPOT.x, p.z - PRACTICE_SPOT.z) < 4.2) stallNear = 'practice'
+      else if (Math.hypot(p.x - CHALLENGE_SPOT.x, p.z - CHALLENGE_SPOT.z) < 4.2) stallNear = 'challenge'
+    } else if (mode === 'holding') {
+      const st = holdStations.find((h) => Math.hypot(p.x - h.x, p.z - h.z) < 2.6)
+      if (st) stallNear = 'hold:' + st.kind
+    }
     if (cooking.active) {
       const pr = cooking.prompt()
       ui.setPrompt(!!pr, '', pr?.action, pr?.name)
-    } else ui.setPrompt(!!target && !ui.panelOpen(), target?.name)
+    } else if (stallNear && !ui.panelOpen()) {
+      const h = stallNear.startsWith('hold:') && holdStations.find((x) => 'hold:' + x.kind === stallNear)
+      ui.setPrompt(true, '', h ? 'Practise ' + h.name : stallNear === 'practice' ? 'Practice Kitchen' : 'Mini Challenges', 'Press E / tap')
+    } else ui.setPrompt(!!target && !ui.panelOpen(), target?.name, 'Player ⚙', 'Press E / tap')
 
     // audio feedback for movement
     const speed = Math.hypot(player.velocity.x, player.velocity.z)
@@ -1652,7 +2092,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       camera.lookAt(p.x, p.y + 1.5, p.z - 5)
     } else if (cam.mode === 'sweep') {
       cam.t += lastDt
-      const k = Math.min(1, cam.t / 6.5)
+      const k = Math.min(1, cam.t / Math.max(0.1, cam.sweepDur ?? 6.5))
       const e = k * k * (3 - 2 * k)
       camera.position.set(KITCHEN.ox - 6 + 24 * e, 2.4 + 7 * e, KITCHEN.start.z + 3 - 5 * e)
       camera.lookAt(KITCHEN.ox, 2.5, -2)
@@ -1663,5 +2103,5 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     }
   }
 
-  return { update, postCamera, applyCosmetics, ui, save: () => save, get mode() { return mode }, debug: { net, remotes, cooking, endCooking, stages, joinLine, skipToFront: () => $('b-skipend').click(), serve: serveFront, startRain, killAll, scareAll, line, crowd } }
+  return { update, postCamera, applyCosmetics, ui, save: () => save, get mode() { return mode }, debug: { net, lobby, plazaRemotes, muted, holdStations, remotes, cooking, endCooking, stages, joinLine, skipToFront: () => $('b-skipend').click(), serve: serveFront, startRain, killAll, scareAll, line, crowd } }
 }
