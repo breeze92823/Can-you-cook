@@ -1,5 +1,6 @@
 import './hud.css'
 import { sfx } from './audio.js'
+import { setLockBlocked } from '../input.js'
 
 // The HUD (plain DOM over the canvas): side tiles, top buttons, coin bar, queue
 // controls, E-prompt, dialogue, toasts, modal panels and a fade layer.
@@ -235,6 +236,7 @@ export function createUI() {
   }
   ui.mg = (title, html) => {
     const m = $('mg')
+    setLockBlocked(!!title)
     if (!title) {
       m.innerHTML = ''
       m.classList.remove('show')

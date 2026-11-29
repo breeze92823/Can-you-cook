@@ -24,8 +24,15 @@ const touch = { x: 0, z: 0, sprint: false }
 
 export const isLocked = () => !!canvas && document.pointerLockElement === canvas
 // Pointer lock can reject (sandboxed frame, post-Escape cooldown); that is not a fault.
+let lockBlocked = false
+// Minigames (chop / stir / season...) need the cursor: release the lock and refuse re-grabs.
+export function setLockBlocked(on) {
+  lockBlocked = on
+  if (on && document.pointerLockElement) document.exitPointerLock?.()
+  if (on) orbiting = false
+}
 export function requestLock() {
-  if (!canvas || isLocked()) return
+  if (!canvas || isLocked() || lockBlocked) return
   const r = canvas.requestPointerLock?.()
   if (r instanceof Promise) r.catch(() => {})
 }
