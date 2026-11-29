@@ -88,7 +88,8 @@ export function install(showMenu, canvasEl) {
       // A click on the world takes the cursor (Esc gives it back; never on touch: there is no
       // cursor), also mid-race, where the click is a boost tap too. Until the lock lands (or where
       // it is refused) the drag turns the camera instead.
-      orbiting = true // drag to look: no pointer lock, the HUD buttons stay clickable
+      orbiting = true // drag to look until the lock lands (or if it is refused)
+      requestLock()
     }
   })
   window.addEventListener('pointerup', (e) => {

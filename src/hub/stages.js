@@ -353,18 +353,19 @@ function buildHolding(scene) {
     c.font = 'italic 700 66px Fredoka, "Arial Black", sans-serif'
     ;['TODAY THE', 'JUDGES CRAVE', 'COMFORT', 'FOOD'].forEach((l, i) => c.fillText(l, Wd / 2, 80 + i * 78))
   }), roughness: 0.8 }))
-  bb.position.set(ox + 11, 6.2, -hz + 0.3)
+  bb.position.set(ox + 17.5, 6.2, -hz + 0.3)
+  bb.scale.set(0.7, 0.7, 1)
   bb.rotation.z = 0.05
   g.add(bb)
-  put(g, new BoxGeometry(6.4, 0.2, 0.25), GOLD(), ox + 11, 8.3, -hz + 0.3, false).rotation.z = 0.05
-  put(g, new BoxGeometry(6.4, 0.2, 0.25), GOLD(), ox + 11, 4.1, -hz + 0.3, false).rotation.z = 0.05
+  put(g, new BoxGeometry(4.5, 0.2, 0.25), GOLD(), ox + 17.5, 7.65, -hz + 0.3, false).rotation.z = 0.05
+  put(g, new BoxGeometry(4.5, 0.2, 0.25), GOLD(), ox + 17.5, 4.75, -hz + 0.3, false).rotation.z = 0.05
   const board = makeCallBoard(4.6, 3.05)
   board.mesh.position.set(ox - 11, 6.4, -hz + 0.3)
   g.add(board.mesh)
   put(g, new BoxGeometry(5, 0.18, 0.25), GOLD(), ox - 11, 8.0, -hz + 0.28, false)
   for (let i = 0; i < 4; i++) {
     const pf = new Mesh(new PlaneGeometry(1.2, 1.5), new MeshStandardMaterial({ map: portraitTex(i), roughness: 0.6 }))
-    pf.position.set(ox + (i < 2 ? -17 + i * 1.7 : 3.2 + (i - 2) * 1.7), 5.4, -hz + 0.3)
+    pf.position.set(ox + (i < 2 ? -19 + i * 1.7 : -7 + (i - 2) * 1.7), 5.4, -hz + 0.3)
     g.add(pf)
   }
   for (const [x, z, ry] of [[hx - 0.55, 12, -Math.PI / 2], [-hx + 0.55, -12, Math.PI / 2]]) {
@@ -381,7 +382,8 @@ function buildHolding(scene) {
   iv.position.set(ox - hx + 0.5, 6.0, 12.5)
   g.add(iv)
   const clock = new Group()
-  clock.position.set(ox, 8.6, -hz + 0.3)
+  clock.position.set(ox, 9.1, -hz + 0.3)
+  clock.scale.setScalar(0.85)
   g.add(clock)
   put(clock, new CylinderGeometry(1.25, 1.25, 0.2, 28), GOLD(), 0, 0, 0, false).rotation.x = Math.PI / 2
   put(clock, new CylinderGeometry(1.08, 1.08, 0.22, 28), flat('#fffbe8'), 0, 0, 0.02, false).rotation.x = Math.PI / 2
@@ -390,17 +392,17 @@ function buildHolding(scene) {
   put(clock, new BoxGeometry(0.05, 0.55, 0.05), std('#111'), -0.1, 0.15, 0.2, false).rotation.z = 0.3
   // bar
   const bz = -hz + 1.7
-  put(g, rbox(10, 1.25, 1.7, 0.08), flat('#3a2013', 0.4), ox + 6, 0.62, bz)
-  put(g, rbox(10.4, 0.14, 1.9, 0.05), flat('#14141c', 0.15, { metalness: 0.3 }), ox + 6, 1.3, bz, false)
-  put(g, new CylinderGeometry(0.05, 0.05, 10, 8), GOLD(), ox + 6, 0.3, bz + 1.0, false).rotation.z = Math.PI / 2
-  solidBox(5, 0.7, 0.9, ox + 6, 0.7, bz)
+  put(g, rbox(10, 1.25, 1.7, 0.08), flat('#3a2013', 0.4), ox + 10, 0.62, bz)
+  put(g, rbox(10.4, 0.14, 1.9, 0.05), flat('#14141c', 0.15, { metalness: 0.3 }), ox + 10, 1.3, bz, false)
+  put(g, new CylinderGeometry(0.05, 0.05, 10, 8), GOLD(), ox + 10, 0.3, bz + 1.0, false).rotation.z = Math.PI / 2
+  solidBox(5, 0.7, 0.9, ox + 10, 0.7, bz)
   const bottles = new InstancedMesh(new CylinderGeometry(0.09, 0.11, 0.55, 8), new MeshStandardMaterial({ roughness: 0.2, metalness: 0.1 }), 60)
   const o = new Object3D()
   const bc = ['#2d7d4a', '#b11a2b', '#e6c34a', '#2a5ab0', '#ffffff', '#7a3a1e']
   for (let r = 0; r < 3; r++) {
-    put(g, new BoxGeometry(10, 0.08, 0.5), flat('#4a2a18', 0.5), ox + 6, 2.4 + r * 1.3, -hz + 0.55, false)
+    put(g, new BoxGeometry(10, 0.08, 0.5), flat('#4a2a18', 0.5), ox + 10, 2.4 + r * 1.3, -hz + 0.55, false)
     for (let k = 0; k < 20; k++) {
-      o.position.set(ox + 1.3 + k * 0.48, 2.72 + r * 1.3, -hz + 0.55)
+      o.position.set(ox + 5.7 + k * 0.48, 2.72 + r * 1.3, -hz + 0.55)
       o.updateMatrix()
       const i = r * 20 + k
       bottles.setMatrixAt(i, o.matrix)
@@ -410,12 +412,12 @@ function buildHolding(scene) {
   bottles.castShadow = true
   g.add(bottles)
   const cafe = textPlane('CAFE', 4, 1.3, { bg: '#7a5a38', fg: '#ffe9b0', border: '#7a5a38', size: 110, glow: 0.12 })
-  cafe.position.set(ox + 6, 7.2, -hz + 0.3)
+  cafe.position.set(ox + 10, 7.2, -hz + 0.3)
   g.add(cafe)
   for (let i = 0; i < 4; i++) {
-    put(g, new CylinderGeometry(0.28, 0.28, 0.12, 14), flat('#7a1424', 0.5), ox + 3 + i * 1.9, 0.85, bz + 1.8)
-    put(g, new CylinderGeometry(0.05, 0.05, 0.85, 8), GOLD(), ox + 3 + i * 1.9, 0.42, bz + 1.8, false)
-    put(g, new CylinderGeometry(0.22, 0.22, 0.05, 12), GOLD(), ox + 3 + i * 1.9, 0.03, bz + 1.8, false)
+    put(g, new CylinderGeometry(0.28, 0.28, 0.12, 14), flat('#7a1424', 0.5), ox + 7 + i * 1.9, 0.85, bz + 1.8)
+    put(g, new CylinderGeometry(0.05, 0.05, 0.85, 8), GOLD(), ox + 7 + i * 1.9, 0.42, bz + 1.8, false)
+    put(g, new CylinderGeometry(0.22, 0.22, 0.05, 12), GOLD(), ox + 7 + i * 1.9, 0.03, bz + 1.8, false)
   }
   // grand piano
   const pg = new Group()
@@ -457,11 +459,11 @@ function buildHolding(scene) {
   glowPlane.position.set(0, 2.4, 0.2)
   door.add(glowPlane)
   const callSign = textPlane('AUDITIONS', 4, 0.9, { bg: '#7a0d1c', fg: '#fff', border: '#e3b13c', size: 90 })
-  callSign.position.set(0, 6.5, 0.2)
+  callSign.position.set(0, 6.3, 0.2)
   door.add(callSign)
   const arrow = new Mesh(new ConeGeometry(0.7, 1.2, 4), new MeshBasicMaterial({ color: '#7dff6a' }))
   arrow.rotation.x = Math.PI
-  arrow.position.set(0, 7.9, 0.3)
+  arrow.position.set(0, 7.55, 0.3)
   arrow.visible = false
   door.add(arrow)
   return {
@@ -474,7 +476,7 @@ function buildHolding(scene) {
       arrow.visible = open > 0.01 && open < 1.01
     },
     update(t) {
-      arrow.position.y = 7.9 + Math.sin(t * 4) * 0.25
+      arrow.position.y = 7.55 + Math.sin(t * 4) * 0.2
     },
   }
 }

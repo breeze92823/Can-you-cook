@@ -28,12 +28,12 @@ export function initAudio() {
   } catch {
     return
   }
-  master = gain(muted ? 0 : 0.9)
+  master = gain(masterTarget())
   const comp = ctx.createDynamicsCompressor()
   master.connect(comp)
   comp.connect(ctx.destination)
   sfxBus = gain(0.9, master)
-  musicBus = gain(0.32, master)
+  musicBus = gain(0.32 * musicVolume, master)
   ambBus = gain(0.8, master)
   noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate)
   const d = noiseBuf.getChannelData(0)
@@ -54,12 +54,31 @@ export function installAudioUnlock() {
   window.addEventListener('keydown', go)
 }
 
+// Portal master/music volume (0..1) and the ad-break hold both scale the output.
+let portalVolume = 1
+let musicVolume = 1
+let held = false
+const masterTarget = () => (muted || held ? 0 : 0.9 * portalVolume)
+function applyMaster() {
+  if (master) master.gain.setTargetAtTime(masterTarget(), ctx.currentTime, 0.05)
+}
+export function setPortalVolumes(masterVol, musicVol) {
+  portalVolume = Math.max(0, Math.min(1, masterVol))
+  musicVolume = Math.max(0, Math.min(1, musicVol))
+  applyMaster()
+  if (musicBus) musicBus.gain.setTargetAtTime(0.32 * musicVolume, ctx.currentTime, 0.05)
+}
+// Ad breaks mute everything without touching the player's own mute choice.
+export function holdAudio(on) {
+  held = on
+  applyMaster()
+}
 export function setMuted(m) {
   muted = m
   try {
     localStorage.setItem('cyc_muted', m ? '1' : '0')
   } catch {}
-  if (master) master.gain.setTargetAtTime(m ? 0 : 0.9, ctx.currentTime, 0.05)
+  applyMaster()
 }
 export const isMuted = () => muted
 

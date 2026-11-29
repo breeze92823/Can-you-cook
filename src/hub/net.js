@@ -1,10 +1,36 @@
 import { Client } from '@colyseus/sdk'
+import * as bloxity from '../bloxity.js'
 
 // The shared Audition lobby (backend AuditionRoom, `audition`). Up to 8 real contestants per
 // kitchen; the server owns every clock, the shared events, the mystery ingredient and the verdict.
 // Everything here degrades to "offline": connect() resolves false when the server is unreachable
 // and the hub falls back to its local solo simulation.
 const DEFAULT_URL = 'ws://localhost:2567'
+
+// Rewarded-ad check on the game server: joins the throwaway `rewards` room, sends the Bloxity reward
+// token, waits for the verdict and leaves. Resolves true / false (server answered) or null when the
+// server could not be reached (the caller then falls back to checking with the Bloxity API directly).
+export async function verifyRewardOnServer(token, timeoutMs = 9000) {
+  let room = null
+  try {
+    const url = bloxity.canResolveServer() ? (await bloxity.resolveServerEndpoint(bloxity.getUserId())).endpoint : import.meta.env.VITE_SERVER_URL || DEFAULT_URL
+    room = await Promise.race([new Client(url).joinOrCreate('rewards', {}), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), timeoutMs))])
+    return await new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), timeoutMs)
+      room.onMessage('verified', (m) => {
+        clearTimeout(t)
+        resolve(!!m?.valid)
+      })
+      room.send('verify', { token })
+    })
+  } catch {
+    return null
+  } finally {
+    try {
+      room?.leave()
+    } catch {}
+  }
+}
 
 export function createNet() {
   let room = null
@@ -25,14 +51,52 @@ export function createNet() {
     // Joins (or creates) a lobby. Resolves true once seated, false if the server is down/slow.
     async connect(options, timeoutMs = 2500) {
       if (room) return true
-      const url = import.meta.env.VITE_SERVER_URL || DEFAULT_URL
       let joined = null
+      let relayRoomId = ''
+      const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))])
+      // Signed-in players send their Bloxity token; the server verifies it (never a client-sent id).
+      const opts = { ...options, token: bloxity.getAuthToken() || undefined }
+      // Own-server party play: a party seats together in one room (server filterBy partyKey).
+      const party = bloxity.canResolveServer() ? await bloxity.getPartyLaunch() : null
+      // Always sent: an empty key keeps non-party players out of a party's room (server filterBy partyKey).
+      opts.partyKey = party && !party.managed && party.roomKey ? String(party.roomKey) : ''
       try {
-        const client = new Client(url)
-        const pending = client.joinOrCreate('audition', options)
-        const r = await Promise.race([pending, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), timeoutMs))])
-        joined = r
+        if (bloxity.canResolveServer()) {
+          // Bloxity hosting: the matchmaker picks (or wakes) a pod; each endpoint is pinned to one pod,
+          // so a new Client per attempt. Cold starts take up to ~45 s: retry with backoff, give up ~60 s.
+          const deadline = Date.now() + 60000
+          const launch = bloxity.launchRoomId()
+          for (let attempt = 0; !joined; attempt++) {
+            try {
+              let target = null
+              if (launch && attempt === 0) target = await bloxity.locateRoom(launch).catch(() => null)
+              if (bloxity.wantsInstantMultiplayer() && attempt >= 0 && !target) {
+                // CrazyGames "Play with friends": a fresh private room that friends are seated into.
+                const ep = await bloxity.resolveServerEndpoint(bloxity.getUserId())
+                relayRoomId = ep.relayRoomId
+                joined = await new Client(ep.endpoint).create('audition', { ...opts, private: true })
+              } else if (target) {
+                relayRoomId = target.relayRoomId
+                joined = await new Client(target.endpoint).joinById(target.roomId, opts)
+              } else {
+                const ep = await bloxity.resolveServerEndpoint(bloxity.getUserId())
+                relayRoomId = ep.relayRoomId
+                joined = await new Client(ep.endpoint).joinOrCreate('audition', opts)
+              }
+            } catch (err) {
+              if (Date.now() > deadline) throw err
+              await new Promise((r) => setTimeout(r, Math.min(4000, 800 * 2 ** attempt)))
+            }
+          }
+          if (party) bloxity.partyJoined(joined.roomId)
+          // Friends who accept an invite land in this exact room.
+          bloxity.updateRoom(relayRoomId ? `${relayRoomId}~${joined.roomId}` : joined.roomId)
+        } else {
+          const url = import.meta.env.VITE_SERVER_URL || DEFAULT_URL
+          joined = await withTimeout(new Client(url).joinOrCreate('audition', opts), timeoutMs)
+        }
       } catch (err) {
+        if (party) bloxity.partyFailed('connect-failed')
         return false
       }
       room = joined
@@ -53,6 +117,7 @@ export function createNet() {
         fire('results', m)
       })
       room.onLeave(() => {
+        bloxity.updateRoom('')
         room = null
         fire('left')
       })
@@ -99,6 +164,7 @@ export function createNet() {
     leave() {
       const r = room
       room = null
+      bloxity.updateRoom('')
       results = null
       resultWaiters.forEach((fn) => fn(null))
       resultWaiters = []

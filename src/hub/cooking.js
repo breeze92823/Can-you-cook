@@ -107,6 +107,21 @@ export function createCooking(ctx) {
     return m
   }
   const $m = (sel) => document.querySelector('#mg ' + sel)
+  // Keyboard twins of the minigame buttons: Space = the main tap (CHOP / TAKE IT OUT / STIR / PLACE /
+  // SHAKE), F = DONE. Every one of them is also a tap target.
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (!S.mg || e.repeat) return
+      const id = e.code === 'Space' ? ($m('#shake') ? '#shake' : '#go') : e.code === 'KeyF' ? '#done' : null
+      const b = id && $m(id)
+      if (!b) return
+      e.preventDefault()
+      e.stopImmediatePropagation() // no jump while a minigame is open
+      b.click()
+    },
+    true,
+  )
 
   // --- basket -------------------------------------------------------------------------------------
   function drawBasket() {
@@ -215,6 +230,7 @@ export function createCooking(ctx) {
     }, { closable: false })
     const done = (q) => {
       S.q.cook = q
+      if (v > hi) S.burnt = true
       sfx.ding()
       closeMg()
       advance()
@@ -237,6 +253,7 @@ export function createCooking(ctx) {
       $m('#res').textContent = v < lo ? 'Stir faster!' : v < hiS ? 'Perfect stir!' : 'Too fast!'
       if (held >= 4 || t > 14) {
         S.q.cook = clamp(held / 4) * 0.9 + 0.1
+        if (S.q.cook >= 0.9) ctx.stat('perfectStir')
         sfx.ding()
         closeMg()
         advance()
@@ -337,6 +354,7 @@ export function createCooking(ctx) {
 
   async function serve() {
     const tok = S.tok
+    if (S.burnt && !S.practice) ctx.stat('burnedOn')
     S.timeFrac = clamp(S.cookT / S.cookTotal)
     ctx.net?.send('serve')
     ui.banner('SERVED!', 'Your dish is ready for the judges.', 'green', 2200)
@@ -389,6 +407,7 @@ export function createCooking(ctx) {
     S.basket = []
     S.step = 0
     S.penalty = 0
+    S.burnt = false
     S.events = { power: false, fire: false }
     S.q = { chop: 0.2, cook: 0.2, season: 0.2, plate: 0.2 }
     if (online()) {
@@ -417,14 +436,8 @@ export function createCooking(ctx) {
     S.basket.push({ name: m, icon: iconOf(m), star: true })
     // other contestants at their stations + the judges
     const realStations = new Set(online() ? [myIdx, ...ctx.net.others().map((o) => o.station)] : [myIdx])
-    const npcNames = online() ? ctx.net.npcNames() : []
-    let npcK = 0
-    K.stations.forEach((st, i) => {
-      if (realStations.has(i)) return
-      const n = ctx.crowd.spawn({ name: online() ? npcNames[npcK++] || ctx.crowd.nextName() : ctx.crowd.nextName(), x: st.x, z: st.z + 1.9, yaw: Math.PI })
-      n.faceYaw = Math.PI
-      others.push(n)
-    })
+    // No rival bots: only real players cook (empty stations stay empty).
+    void realStations
     JUDGES.forEach((j) => {
       const n = ctx.crowd.spawn({ name: null, x: KITCHEN.ox + j.x, z: K.judgeTable.z - 1.5, yaw: 0, look: { ...j.look, noAcc: true } })
       n.group.position.y = 0.3
@@ -452,6 +465,8 @@ export function createCooking(ctx) {
 
   function startCook() {
     closeMg()
+    // The pantry closes: everyone is sent back to their own station.
+    ctx.teleport(own.x, 0.5, own.z + 1.8, Math.PI)
     S.phase = 'cook'
     S.cookTotal = (COOK_T + 10 * (ctx.assist?.() ?? 0)) * (online() ? ctx.net.scale() : 1)
     S.cookT = S.cookTotal
@@ -486,25 +501,16 @@ export function createCooking(ctx) {
       S.waitT = 120
       ui.holdShow(true)
       ui.$('bigtimer').style.display = 'none'
+      ui.$('b-skiptime').style.display = 'none' // the balcony wait keeps its full length: no skip
       ui.actShow(true)
     } catch (e) {
       if (e !== CANCEL) throw e
     }
   }
 
+  // The balcony wait keeps its full length (no Skip Time there): the button is hidden.
   function skipWait() {
-    if (S.phase !== 'wait') return false
-    if (S.waitDone) return true
-    if (!ctx.owned('skip') && !ctx.spend(150)) return true
-    if (online()) {
-      // Buyer only: this player is done waiting; judging starts once every real player is.
-      S.waitDone = true
-      ctx.net.send('waitReady')
-      ui.toast("You're ready for judging! Waiting for the other chefs", 'good')
-      return true
-    }
-    S.waitT = 0
-    return true
+    return S.phase === 'wait'
   }
 
   // Three judged categories: mystery ingredient, technique, presentation + speed.
@@ -593,7 +599,6 @@ export function createCooking(ctx) {
       const qq = srv ? srv.q : S.q
       const weak = keys.slice().sort((a, b) => qq[a] - qq[b])[0]
       const board = [{ name: 'You', score: s, you: true }]
-      others.forEach((n) => board.push({ name: n.name || 'Chef', score: clamp(s - rnd(0.03, 0.28), 0.05), npc: true }))
       ctx.finish({ pass, closeCall, yes, score: s, cats: c, q: { ...qq }, perfects: srv ? srv.perfects : S.perfects, coins: got, res, tip: TIPS[weak], weak, board: srv ? srv.board : board, rank: srv?.rank, of: srv?.of, passCount: srv?.passCount })
     } catch (e) {
       if (e !== CANCEL) throw e

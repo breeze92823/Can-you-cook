@@ -29,13 +29,15 @@ import { createParticles } from './particles.js'
 import { createUI } from './ui.js'
 import { CORR, HOLD, KITCHEN, buildStages } from './stages.js'
 import { createCooking } from './cooking.js'
-import { createNet } from './net.js'
+import { createNet, verifyRewardOnServer } from './net.js'
+import * as bloxity from '../bloxity.js'
 
 // The hub: plaza + crowd + the whole "join the line -> register" flow, the HUD
 // actions (kill / scare / emoji / shuffle / tomato rain / chaos), shop, rewards,
 // awards and saving. Prices are Wins only (never premium currency).
 const SAVE_KEY = 'cyc_save_v1'
 const SKIP_PRICE = 50
+const SKIPTIME_PRICE = 150 // holding-room Skip Time (Wins only, buyer only)
 const SERVE_EVERY = 3.4
 const LINE_TARGET = 13
 const rnd = (a, b) => a + Math.random() * (b - a)
@@ -61,16 +63,15 @@ const PLAYTIME = [
 ]
 const AWARDS = [
   { id: 'joined', name: 'Fresh Meat', icon: '🥩', desc: 'Join the line', stat: 'joined', goal: 1, reward: 20 },
-  { id: 'registered', name: 'Contestant!', icon: '🎟️', desc: 'Get registered', stat: 'registered', goal: 1, reward: 50 },
+  { id: 'registered', name: 'Signed Up', icon: '🎟️', desc: 'Get registered', stat: 'registered', goal: 1, reward: 50 },
   { id: 'splats', name: 'Tomato Thrower', icon: '🍅', desc: 'Splat 100 tomatoes', stat: 'splats', goal: 100, reward: 60 },
-  { id: 'scares', name: 'Boo!', icon: '💀', desc: 'Scare the crowd 5 times', stat: 'scares', goal: 5, reward: 40 },
-  { id: 'kills', name: 'Cook Killer', icon: '😈', desc: 'Knock out 10 chefs', stat: 'kills', goal: 10, reward: 60 },
   { id: 'buys', name: 'Big Spender', icon: '🛍️', desc: 'Buy 3 items', stat: 'buys', goal: 3, reward: 80 },
   { id: 'coins', name: 'Coin Collector', icon: '🪙', desc: 'Pick up 20 coins', stat: 'coins', goal: 20, reward: 70 },
-  { id: 'shuffles', name: 'Line Shaker', icon: '\u{1F500}', desc: 'Shuffle the line 3 times', stat: 'shuffles', goal: 3, reward: 30 },
   { id: 'auditions', name: 'Never Give Up', icon: '\u{1F4AA}', desc: 'Attempt 3 auditions', stat: 'auditions', goal: 3, reward: 60 },
   { id: 'perfects', name: 'Perfectionist', icon: '⭐', desc: 'Get 10 Perfect grades', stat: 'perfects', goal: 10, reward: 70 },
-  { id: 'aprons', name: 'White Apron', icon: '\u{1F94B}', desc: 'Win your white apron', stat: 'aprons', goal: 1, reward: 150 },
+  { id: 'aprons', name: 'Contestant!', icon: '\u{1F94B}', desc: 'Pass the audition: win your white apron', stat: 'aprons', goal: 1, reward: 150 },
+  { id: 'burned', name: 'Burned It But Kept Going', icon: '\u{1F525}', desc: 'Serve a dish you burned', stat: 'burnedOn', goal: 1, reward: 40 },
+  { id: 'stir10', name: 'Perfect Stir x10', icon: '\u{1F963}', desc: 'Get 10 Perfect stirs', stat: 'perfectStir', goal: 10, reward: 80 },
   { id: 'practice', name: 'Practice Makes Perfect', icon: '\u{1F373}', desc: 'Finish 5 practice rounds', stat: 'practice', goal: 5, reward: 50 },
 ]
 const PRACTICE_LIST = [
@@ -88,10 +89,23 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   try {
     save = { ...save, ...JSON.parse(localStorage.getItem(SAVE_KEY) || '{}') }
   } catch {}
+  // Boxity leaderboards: debounced so a coin pickup streak sends one submit, not dozens.
+  let reportTimer = 0
+  const reportScores = () => {
+    clearTimeout(reportTimer)
+    reportTimer = 0
+    bloxity.submitScore('wins', save.coins)
+    bloxity.submitScore('chef-level', save.level)
+  }
+  // Send the pending scores when the tab is hidden / closed, and again after sign-in or sign-out.
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && reportScores())
+  window.addEventListener('pagehide', reportScores)
+  bloxity.subscribeAuth((s) => s.ready && reportScores())
   const persist = () => {
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(save))
     } catch {}
+    if (!reportTimer) reportTimer = setTimeout(reportScores, 8000)
   }
   const stat = (k, n = 1) => {
     save.stats[k] = (save.stats[k] || 0) + n
@@ -199,22 +213,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   const receptionist = crowd.spawn({ name: null, x: 0, z: QUEUE.boothZ - 0.45, yaw: 0, look: { hair: '#f0e4ee', top: '#16255a', skin: '#f6d5b8', noAcc: true, style: 'long', coat: false, apron: false, mouth: 'smile' } })
   receptionist.group.position.y = 0.6
   const FACE_BOOTH = Math.PI
-  for (let i = 0; i < LINE_TARGET - 1; i++) {
-    const p = slotPos(i)
-    const n = crowd.spawn({ name: crowd.nextName(), x: p.x + rnd(-0.1, 0.1), z: p.z, yaw: FACE_BOOTH })
-    n.faceYaw = FACE_BOOTH
-    line.push({ npc: n })
-  }
-  for (let i = 0; i < 12; i++) {
-    for (let k = 0; k < 20; k++) {
-      const x = rnd(PLAZA.minX + 6, PLAZA.maxX - 6)
-      const z = rnd(-10, 36)
-      if (Math.hypot(x - FOUNTAIN.x, z - FOUNTAIN.z) < 8) continue
-      const n = crowd.spawn({ name: crowd.nextName(), x, z, yaw: rnd(0, 6.28) })
-      crowd.addWanderer(n)
-      break
-    }
-  }
+  // No bots: the line only ever holds the real player (the receptionist is the only NPC left).
 
   let callNum = save.contestant
   plaza.callNo.set(callNum)
@@ -238,14 +237,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     } else n.walkTo(s.x, s.z, { speed: 3.4, face: FACE_BOOTH })
   }
 
-  function refill() {
-    while (line.length < LINE_TARGET) {
-      const side = Math.random() < 0.5 ? -1 : 1
-      const n = crowd.spawn({ name: crowd.nextName(), x: side * rnd(7, 12) + (side < 0 ? -8 : 0), z: rnd(-4, 0), yaw: 0 })
-      line.push({ npc: n })
-      sfx.advance()
-    }
-  }
+  function refill() {} // bots removed: nothing to top the line up with
 
   function serveFront() {
     const e = line[0]
@@ -403,7 +395,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       const answers = ['My grandma', 'The internet', 'Nobody. Sadly.']
       const reactions = ["Aww, grandma's recipes. A classic!", 'The internet? Bold. Very bold.', "Nobody? Sadly... let's fix that!"]
       ui.speech.text('')
-      const pick_ = await ask('Who taught you to cook?', answers, 8, tok)
+      const pick_ = await ask('Who taught you to cook?', answers, 7.9, tok)
       await say(reactions[pick_], tok)
       await wait(900, tok)
       const no = save.contestant
@@ -622,7 +614,9 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   }
 
   let guess = null // the holding-room mystery-ingredient vote
-  let ready = false
+  let ready = false // bought Skip Time in the holding room
+  let snackT = 0
+  const VIP_SEAT = { x: HOLD.ox + 7.5, z: HOLD.door.z + 3.2 } // by the bar, next to the audition doors
   const net = createNet() // the shared Audition lobby (falls back to solo when the server is down)
   const remotes = new Map() // sessionId -> Npc driven by that player's relayed pose
   const cooking = createCooking({
@@ -651,23 +645,29 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     },
   })
 
-  // Joins the shared lobby for this audition group (up to 8 real chefs). Offline = solo with NPCs.
+  // Joins the shared lobby for this audition group (up to 8 real chefs). Offline = solo.
   async function connectLobby(tok) {
     const name = (save.chefName ||= 'Chef_' + Math.floor(1000 + Math.random() * 9000))
     persist()
-    const ok = await net.connect({ name, assist: Math.min(3, save.failStreak || 0) })
+    const ok = await net.connect({ name, assist: Math.min(3, save.failStreak || 0) }, bloxity.canResolveServer() ? 70000 : 2500)
     if (tok !== regToken || mode !== 'holding') {
       net.leave()
       return
     }
     if (!ok) {
-      ui.toast('Lobby server offline - auditioning solo with NPC rivals')
+      ui.toast('Lobby server offline - auditioning solo')
       return
     }
     holdT = net.remaining()
-    ui.toast(`Joined the lobby: ${net.seatCount()}/8 chefs`, 'good')
+    ui.toast(`Joined the lobby: ${Math.max(1, net.seatCount())}/8 chefs`, 'good')
     net.on('left', () => {
       clearRemotes()
+      // A deploy / scale-down closes rooms: a waiting player simply re-resolves and rejoins.
+      if (tok === regToken && mode === 'holding' && !called && bloxity.canResolveServer()) {
+        ui.toast('Reconnecting to the lobby...')
+        setTimeout(() => tok === regToken && mode === 'holding' && connectLobby(tok), 800)
+        return
+      }
       if (mode !== 'finished' && mode !== 'free') ui.toast('Lost connection to the lobby - finishing solo')
     })
   }
@@ -697,6 +697,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       let n = remotes.get(o.id)
       if (!n) {
         n = crowd.spawn({ name: o.name, x: o.x, z: o.z, yaw: o.yaw })
+        bloxity.playerJoined(o.name) // friend-join toast (non-friends show nothing)
         n.remote = { x: o.x, y: o.y, z: o.z, yaw: o.yaw, speed: 0 }
         remotes.set(o.id, n)
         ui.toast(`${o.name} joined your group (${net.seatCount()}/8)`)
@@ -728,18 +729,9 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     stages.hold.board.set(callNum, '')
     for (const n of holdNpcs) crowd.remove(n)
     holdNpcs = []
-    const aisles = [-5, 5, -17, 17]
-    for (let i = 0; i < 9; i++) {
-      const ax = HOLD.ox + aisles[i % 4]
-      const n = crowd.spawn({ name: crowd.nextName(), x: ax, z: rnd(-11, 11), yaw: rnd(0, 6.28) })
-      n.timer = rnd(25, 270)
-      n.aisle = ax
-      n.wait = rnd(0, 3)
-      holdNpcs.push(n)
-      setTimerTag(n)
-    }
     ui.fade(false)
     ui.holdShow(true)
+    $('b-skiptime').style.display = ''
     ui.setLine(false)
     ui.caption("Welcome to the holding room! Grab a seat - we'll call your number.", 6000)
     // "Guess the Mystery Ingredient": a right guess pays a bonus at the reveal.
@@ -761,8 +753,14 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     stages.hold.update(t)
     if (!called) {
       holdT = net.online ? net.remaining() : holdT - dt
-      $('hold-label').textContent = 'Until Your Audition ' + fmtT(holdT) + (net.online ? ` · ${net.seatCount()}/8 chefs` + (ready ? ' · you are READY' : '') : '')
-      $('bigtimer').textContent = fmtT(holdT)
+      const chefs = net.online ? ` · ${net.seatCount()}/8 chefs` : ''
+      $('hold-label').textContent = ready ? `READY! Doors open in ${fmtT(holdT)}${chefs}` : 'Until Your Audition ' + fmtT(holdT) + chefs
+      $('bigtimer').textContent = ready ? '0:00' : fmtT(holdT)
+      if (ready && (snackT -= dt) <= 0) {
+        snackT = 6
+        const p = player.renderPosition
+        floater(pick(['🍿', '🥤', '🧁']), p.x, p.y + 2.8, p.z, 1.2, 1.8) // VIP snack emote
+      }
     }
     for (const n of holdNpcs) {
       if (n.leaving) continue
@@ -799,7 +797,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       stages.hold.setDoor(doorOpen)
       // Online, the walk starts for the whole group when the server's call ends, wherever you stand.
       const atDoor = Math.hypot(player.position.x - HOLD.door.x, player.position.z - HOLD.door.z) < 3.4
-      if ((atDoor || (net.online && ['walk', 'reveal'].includes(net.phase()))) && mode === 'holding') cutscene()
+      // Skip Time buyers are first through the door: they go in as soon as it opens.
+      if ((atDoor || (ready && doorOpen >= 1) || (net.online && ['walk', 'reveal'].includes(net.phase()))) && mode === 'holding') cutscene()
     }
   }
 
@@ -856,6 +855,11 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     mode = 'finished'
     player.locked = true
     stat('auditions')
+    if (!net.online) {
+      // Online, the server reports these two itself (server-owned scores, no double count).
+      bloxity.submitScore('weekly-auditions', 1)
+      bloxity.submitScore('best-score', Math.round(r.score * 100))
+    }
     addXp(r.pass ? 80 : 25 + Math.round(r.score * 30))
     if (r.pass) {
       save.apron = true
@@ -869,8 +873,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     const bar = (name, v) => `<div class="rb"><span>${name}</span><div class="bar"><i style="width:${pct(v)}%"></i></div><b>${pct(v)}%</b></div>`
     const rows = r.board
       .slice()
-      .sort((a, b) => (a.npc ? 1 : 0) - (b.npc ? 1 : 0) || b.score - a.score)
-      .map((e, k) => `<div class="rr ${e.you ? 'me' : ''}"><span>${k + 1}</span><span>${e.name}${e.npc ? ' <small>NPC</small>' : ''}</span><b>${pct(e.score)}%</b></div>`)
+      .sort((a, b) => b.score - a.score)
+      .map((e, k) => `<div class="rr ${e.you ? 'me' : ''}"><span>${k + 1}</span><span>${e.name}</span><b>${pct(e.score)}%</b></div>`)
       .join('')
     const weakPct = pct(r.q[r.weak])
     const title = r.pass ? 'WHITE APRON!' : r.closeCall ? 'SO CLOSE!' : 'NOT TODAY'
@@ -887,7 +891,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
         </div>
         <div class="col">
           <div class="board"><div class="rr head"><span>#</span><span>Chef</span><b>Score</b></div>${rows}</div>
-          <p class="rule">Pass: top half of the real chefs (NPCs rank below) and at least 50%.</p>
+          <p class="rule">Pass: top half of the real chefs and at least 50%.</p>
         </div>
       </div>
       <div class="pay"><span>+${r.coins} Wins</span><span>+${r.pass ? 80 : 25 + Math.round(r.score * 30)} XP</span>${r.perfects ? `<span>${r.perfects} Perfect${r.perfects > 1 ? 's' : ''}</span>` : ''}</div>
@@ -1135,6 +1139,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   }
 
   let sessionT = 0
+  let adBusy = false
+  const AD_REWARD = 150 // Wins for a finished rewarded video (Wins only, never premium currency)
   const playClaimed = {}
   const DAY = 20 * 3600 * 1000
   const claimable = () => Date.now() - save.daily > DAY || PLAYTIME.some((r, i) => sessionT >= r.t && !playClaimed[i])
@@ -1184,6 +1190,33 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
         c.appendChild(b)
         body.appendChild(c)
       })
+      if (bloxity.rewardedAdsAvailable()) {
+        const ad = document.createElement('div')
+        ad.className = 'card'
+        ad.innerHTML = `<div class="ci">📺</div><div class="cn o">Watch &amp; Win</div><div class="cd">Watch a short video for bonus Wins!</div><div class="price o"><i class="coin"></i><b>${AD_REWARD}</b></div>`
+        const ab = document.createElement('button')
+        ab.textContent = adBusy ? 'Loading...' : 'Watch'
+        ab.className = 'alt'
+        ab.disabled = adBusy
+        ab.onclick = async () => {
+          adBusy = true
+          render()
+          const res = await bloxity.showRewardedAd('extra-wins')
+          adBusy = false
+          // Grant only for a token Boxity confirms (valid once, for this game): the game server checks
+          // it; if the server is unreachable the browser asks the Bloxity API directly.
+          const verified = res.status === 'completed' ? (await verifyRewardOnServer(res.rewardToken)) ?? (await bloxity.verifyAdReward(res.rewardToken)) : false
+          if (verified) {
+            const v = addCoins(AD_REWARD)
+            sfx.coin()
+            ui.toast(`Thanks for watching! +${v} Wins`, 'good')
+          } else if (res.status === 'denied') ui.toast('Try again in a little while')
+          else if (res.status !== 'skipped') ui.toast('No video available right now')
+          render()
+        }
+        ad.appendChild(ab)
+        body.appendChild(ad)
+      }
     }
     render()
     const iv = setInterval(() => {
@@ -1270,12 +1303,75 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   const $ = ui.$
   $('b-practice').onclick = openPractice
   $('t-shop').onclick = openShop
+
+  // --- Bloxity platform hub (only when this game is a platform's hub; null for a normal game) ---------
+  // "More Games" lists the platform's games; "Skins" is the hub skins screen (wear what you own).
+  // Buying skins uses Boxity's own Gems flow, so this game never offers it.
+  bloxity.getPlatformInfo().then((info) => {
+    if (!info) return
+    const mk = (id, icon, text, fn) => {
+      const b = document.createElement('button')
+      b.className = 'btn o'
+      b.id = id
+      b.innerHTML = `<span class="bi">${icon}</span>${text}`
+      b.onclick = fn
+      $('top').appendChild(b)
+    }
+    mk('b-moregames', '🎮', 'More Games', () => {
+      const body = document.createElement('div')
+      body.style.display = 'contents'
+      for (const g of info.games || []) {
+        const c = document.createElement('div')
+        c.className = 'card'
+        const name = document.createElement('div')
+        name.className = 'cn o'
+        name.textContent = g.name
+        const live = document.createElement('div')
+        live.className = 'cd'
+        live.textContent = `${g.livePlayers || 0} playing${g.isTop ? ' · Top game' : ''}`
+        const b = document.createElement('button')
+        b.className = 'alt'
+        b.textContent = 'Play'
+        b.onclick = () => bloxity.playPlatformGame(g.slug) // Boxity asks the player to confirm
+        c.append(name, live, b)
+        body.appendChild(c)
+      }
+      if (!body.children.length) body.textContent = 'No games yet.'
+      ui.panel(info.name || 'More Games', body)
+    })
+    mk('b-skins', '🧥', 'Skins', async () => {
+      const body = document.createElement('div')
+      body.style.display = 'contents'
+      body.textContent = 'Loading...'
+      ui.panel('Skins', body)
+      const w = await bloxity.getWardrobe()
+      body.textContent = ''
+      if (!w.signedIn) body.textContent = 'Sign in to wear your skins.'
+      else if (!w.items.length) body.textContent = 'You do not own any skins yet.'
+      for (const it of w.items) {
+        const c = document.createElement('div')
+        c.className = 'card'
+        const name = document.createElement('div')
+        name.className = 'cn o'
+        name.textContent = it.name
+        const b = document.createElement('button')
+        const setLabel = () => (b.textContent = it.equipped ? 'Take off' : 'Wear')
+        setLabel()
+        b.onclick = async () => {
+          b.disabled = true
+          if (await bloxity.toggleWardrobeItem(it.id)) it.equipped = !it.equipped
+          b.disabled = false
+          setLabel()
+        }
+        c.append(name, b)
+        body.appendChild(c)
+      }
+    })
+  })
   $('t-rewards').onclick = openRewards
   $('t-awards').onclick = openAwards
-  $('t-kill').onclick = killAll
-  $('t-scare').onclick = scareAll
+  for (const id of ['t-kill', 't-scare', 't-shuffle']) $(id).style.display = 'none' // nothing to hit without bots
   $('t-emoji').onclick = emoji
-  $('t-shuffle').onclick = shuffle
   $('t-tomato').onclick = () => startRain(5, 38)
   $('t-judge').onclick = () => gated('judge', toggleJudge, 'Be a Judge')
   $('t-chaos').onclick = () => gated('chaos', startChaos, 'Start Chaos')
@@ -1284,21 +1380,15 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     fx.poof(player.position.x, 1, player.position.z, { count: 14 })
     sfx.pop()
   }
+  // Skip To End: the paid skip for where you are (Skip Line in the plaza, Skip Time in the holding
+  // room). Never a free skip, and it never shortens anyone else's wait.
   $('b-skipend').onclick = () => {
-    if (mode === 'holding') {
-      if (net.online) net.send('ready')
-      else holdT = Math.min(holdT, 0)
-      return
-    }
-    if (mode !== 'free' && mode !== 'queue') return
+    if (mode === 'holding') return $('b-skiptime').click()
     if (mode === 'free') {
-      resetPlayer({ x: 0, y: SPAWN.y, z: QUEUE.z0 + 1.7 }, FACE_BOOTH)
-      joinLine(true)
-    } else {
-      const i = playerIdx()
-      if (i > 0) line.unshift(...line.splice(i, 1))
+      tele(QUEUE.entrance.x, SPAWN.y, QUEUE.entrance.z, Math.PI)
+      joinLine()
     }
-    sfx.whoosh()
+    if (mode === 'queue') $('b-skipline').click()
   }
   $('b-skipline').onclick = () => {
     const i = playerIdx()
@@ -1321,20 +1411,18 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   $('b-skiptime').onclick = () => {
     if (cooking.skipWait()) return
     if (mode === 'holding' && !called) {
-      if (ready) return
-      if (!save.owned.skip && !spend(150)) return
-      // Buyer only: the buyer is marked Ready (VIP perk). The group starts once every real
-      // player is Ready - here that is just you, the other seven contestants are NPCs.
+      if (ready) return ui.toast("You're already READY - first through the door at 0:00!")
+      if (!spend(SKIPTIME_PRICE)) return
+      // Buyer only: the buyer is marked Ready, their own timer reads 0:00 and they get the VIP perk
+      // (a seat at the bar by the doors, a snack, a few Wins). The group still waits the full shared
+      // 5:00; the buyer is simply first through the door when it opens.
       ready = true
       const v = addCoins(10)
-      if (net.online) {
-        // Buyer only: the group starts once EVERY real chef is Ready (or when the shared timer ends).
-        net.send('ready')
-        ui.toast(`You're READY! VIP perk +${v} Wins. Waiting for the other chefs (${net.seatCount()}/8)`, 'good')
-      } else {
-        ui.toast(`You're READY! VIP perk +${v} Wins. All contestants ready - starting!`, 'good')
-        holdT = 0
-      }
+      if (net.online) net.send('ready')
+      tele(VIP_SEAT.x, SPAWN.y, VIP_SEAT.z, Math.PI)
+      snackT = 0
+      fx.sparkle(VIP_SEAT.x, 1.4, VIP_SEAT.z, { count: 18, color: '#ffd23a' })
+      ui.toast(`You're READY! VIP bar seat + snack, +${v} Wins. You'll be first through the door at 0:00`, 'good')
     }
   }
   $('b-throw').onclick = throwT
