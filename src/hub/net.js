@@ -140,7 +140,7 @@ export function createNet() {
     others() {
       const out = []
       room?.state?.seats?.forEach((s, id) => {
-        if (id !== room.sessionId) out.push({ id, name: s.name, x: s.x, y: s.y, z: s.z, yaw: s.yaw, speed: s.speed, station: s.station, ready: s.ready, connected: s.connected, served: s.served })
+        if (id !== room.sessionId) out.push({ id, name: s.name, x: s.x, y: s.y, z: s.z, yaw: s.yaw, speed: s.speed, station: s.station, ready: s.ready, connected: s.connected, served: s.served, outfit: s.look })
       })
       return out
     },
@@ -253,7 +253,7 @@ export function createPlazaNet() {
     others() {
       const out = []
       room?.state?.players?.forEach((p, id) => {
-        if (id !== room.sessionId) out.push({ id, name: p.name, x: p.x, y: p.y, z: p.z, yaw: p.yaw, speed: p.speed, away: p.away, hat: p.hat, apron: p.apron })
+        if (id !== room.sessionId) out.push({ id, name: p.name, x: p.x, y: p.y, z: p.z, yaw: p.yaw, speed: p.speed, away: p.away, hat: p.hat, apron: p.apron, outfit: p.outfit })
       })
       return out
     },

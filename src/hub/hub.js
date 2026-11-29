@@ -31,6 +31,9 @@ import { createUI } from './ui.js'
 import { CORR, HOLD, KITCHEN, buildStages } from './stages.js'
 import { createCooking } from './cooking.js'
 import { createNet, createPlazaNet, verifyRewardOnServer } from './net.js'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { loadBaseCharacter } from '../avatar/character.js'
+import * as THREE_NS from 'three'
 import * as bloxity from '../bloxity.js'
 
 // The hub: plaza + crowd + the whole "join the line -> register" flow, the HUD
@@ -183,8 +186,9 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     saveState = 'page' // the save could not be read: never overwrite it
     ui.toast('Could not load your save - progress this session will not be saved', 'bad')
   })
-  const sendLook = () => lobby.send('look', { hat: save.hat || '', apron: !!save.apron })
-  const lobbyOpts = () => ({ name: (save.chefName ||= (bloxity.getUserId() && bloxity.displayName()) || 'Chef_' + Math.floor(1000 + Math.random() * 9000)), hat: save.hat || '', apron: !!save.apron })
+  const sendLook = () => lobby.send('look', { hat: save.hat || '', apron: !!save.apron, outfit: bloxity.outfitKey() })
+  bloxity.onAvatarChanged(sendLook) // a customizer edit: the others redraw this player's new skin
+  const lobbyOpts = () => ({ name: (save.chefName ||= (bloxity.getUserId() && bloxity.displayName()) || 'Chef_' + Math.floor(1000 + Math.random() * 9000)), hat: save.hat || '', apron: !!save.apron, outfit: bloxity.outfitKey() })
   lobby.connect(lobbyOpts).then((ok) => {
     if (!ok && saveState === 'waiting') saveState = 'page'
   })
@@ -732,7 +736,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   async function connectLobby(tok) {
     const name = (save.chefName ||= 'Chef_' + Math.floor(1000 + Math.random() * 9000))
     persist()
-    const ok = await net.connect({ name, assist: Math.min(3, save.failStreak || 0) }, bloxity.canResolveServer() ? 70000 : 2500)
+    const ok = await net.connect({ name, assist: Math.min(3, save.failStreak || 0), look: bloxity.outfitKey() }, bloxity.canResolveServer() ? 70000 : 2500)
     if (tok !== regToken || mode !== 'holding') {
       net.leave()
       return
@@ -780,6 +784,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       let n = remotes.get(o.id)
       if (!n) {
         n = crowd.spawn({ name: o.name, x: o.x, z: o.z, yaw: o.yaw })
+        dressRemote(n, o.outfit)
         bloxity.playerJoined(o.name) // friend-join toast (non-friends show nothing)
         n.remote = { x: o.x, y: o.y, z: o.z, yaw: o.yaw, speed: 0 }
         remotes.set(o.id, n)
@@ -807,6 +812,26 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
 
   // --- other players in the plaza (plaza room) ------------------------------------------------------
   const plazaRemotes = new Map() // plaza sessionId -> Npc driven by that player's relayed pose
+
+  // Draws a remote player with their own Bloxity skin + accessories (Bloxity's character kit on the base rig).
+  // Falls back to the game's chef figure when the kit is off, the key is empty or loading fails.
+  async function dressRemote(n, key) {
+    if (!key || !bloxity.sdk()) return
+    try {
+      const root = await loadBaseCharacter()
+      const kit = await bloxity.dressWithKit(THREE_NS, GLTFLoader, root, key)
+      if (!kit || n.dead) {
+        kit?.dispose()
+        return
+      }
+      n.setBody(root, kit)
+      const c = n.cosmetics
+      if (c?.hat) addHat(n.avatar, c.hat, '#e63946')
+      if (c?.apron) addApron(n.avatar)
+    } catch {
+      // Keep the default chef figure.
+    }
+  }
   let plazaPoseT = 0
   let wasAway = null
   const HAT_OF = (id) => SHOP.find((s) => s.id === id)?.hat ?? null
@@ -835,7 +860,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
         if (o.away) continue
         seen.add(o.id)
         let n = plazaRemotes.get(o.id)
-        const look = o.hat + (o.apron ? '+apron' : '')
+        const look = o.hat + (o.apron ? '+apron' : '') + '|' + (o.outfit || '')
         if (n && n.look !== look) {
           crowd.remove(n)
           plazaRemotes.delete(o.id)
@@ -847,6 +872,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
           n.plazaId = o.id
           if (HAT_OF(o.hat)) addHat(n.avatar, HAT_OF(o.hat), '#e63946')
           if (o.apron) addApron(n.avatar)
+          n.cosmetics = { hat: HAT_OF(o.hat), apron: !!o.apron }
+          dressRemote(n, o.outfit)
           n.remote = { x: o.x, y: o.y, z: o.z, yaw: o.yaw, speed: 0 }
           plazaRemotes.set(o.id, n)
           bloxity.playerInRoom?.(o.name)
@@ -866,11 +893,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     if (!inPlaza() || muted.has(name)) return
     const n = plazaRemotes.get(m.from)
     const p = player.renderPosition
-    if (m.kind === 'kill') {
-      killAll(true)
-      floater('💫', p.x, p.y + 2.6, p.z, 1.1, 1.5)
-      ui.toast(`${name} knocked everyone out! 😈`)
-    } else if (m.kind === 'scare') {
+    if (m.kind === 'scare') {
       scareAll(true)
       floater('😱', p.x, p.y + 2.8, p.z, 1.2, 1.6)
     } else if (m.kind === 'emoji' && n && m.e) floater(m.e, n.x, 2.9, n.z, 1.6, 2)
@@ -1391,20 +1414,6 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   // Fun buttons are cosmetic only (never scores, timers or places): in the plaza everyone sees them
   // through the plaza room; a muted player's are ignored.
   const relay = (kind, extra) => inPlaza() && lobby.send('fx', { kind, ...extra })
-  function killAll(remote = false) {
-    if (!remote) relay('kill')
-    sfx.kill()
-    named().forEach((n, i) =>
-      setTimeout(() => {
-        if (n.topple()) {
-          fx.poof(n.x, 0.8, n.z, { count: 6, color: '#ffffff', speed: 1.8 })
-          if (i % 3 === 0) floater('💫', n.x, 2.3, n.z, 1.1, 1.5)
-          stat('kills')
-        }
-      }, i * 45),
-    )
-    if (!remote) ui.toast(named().length ? 'Everyone is out cold! 😈' : 'Nobody around to knock over... 😈')
-  }
   function scareAll(remote = false) {
     if (!remote) relay('scare')
     for (let i = 0; i < 3; i++) setTimeout(() => sfx.squeak(), i * 140)
@@ -1825,7 +1834,6 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   })
   $('t-rewards').onclick = openRewards
   $('t-awards').onclick = openAwards
-  $('t-kill').onclick = () => killAll()
   $('t-scare').onclick = () => scareAll()
   $('t-shuffle').onclick = () => shuffle()
   $('t-emoji').onclick = emoji
@@ -2144,5 +2152,5 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     }
   }
 
-  return { update, postCamera, applyCosmetics, ui, save: () => save, get mode() { return mode }, debug: { net, lobby, plazaRemotes, muted, holdStations, remotes, cooking, endCooking, auditionBonus, stages, joinLine, skipToFront: () => $('b-skipend').click(), serve: serveFront, startRain, killAll, scareAll, line, crowd } }
+  return { update, postCamera, applyCosmetics, ui, save: () => save, get mode() { return mode }, debug: { net, lobby, plazaRemotes, muted, holdStations, remotes, cooking, endCooking, auditionBonus, stages, joinLine, skipToFront: () => $('b-skipend').click(), serve: serveFront, startRain, scareAll, line, crowd } }
 }
