@@ -132,8 +132,12 @@ export class Npc {
       p.y = r.y
       this.yaw = turn(this.yaw, r.yaw, 12 * dt)
       this.group.rotation.y = this.yaw
-      this.animator?.update(dt, { grounded: true, speed: r.speed, verticalVelocity: 0, turn: 0 })
-      return
+      // Fun buttons are cosmetic on real players too: a toppled / scared remote falls over or hops
+      // on this screen only (their real position keeps following the relayed pose).
+      if (!this.down && this.scaredT <= 0) {
+        this.animator?.update(dt, { grounded: true, speed: r.speed, verticalVelocity: 0, turn: 0 })
+        return
+      }
     }
     if (this.down) {
       this.downT += dt
@@ -151,7 +155,9 @@ export class Npc {
       this.animator?.update(dt, { grounded: true, speed: 0, verticalVelocity: 0, turn: 0 })
       return
     }
-    if (this.path.length) {
+    if (this.remote) {
+      // (scared remote) hop in place below
+    } else if (this.path.length) {
       const tg = this.path[0]
       const dx = tg.x - p.x
       const dz = tg.z - p.z

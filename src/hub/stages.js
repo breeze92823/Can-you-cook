@@ -691,6 +691,19 @@ function crateProduce(g, cat, k, x, y, z) {
       mk(new SphereGeometry(0.14, 8, 6), '#f4eee0', x + 0.1 + (i % 4) * 0.33, y + 0.09, z - 0.2 + Math.floor(i / 4) * 0.4, { roughness: 0.6 }, [1, 0.85, 1])
       mk(new ConeGeometry(0.04, 0.1, 5), '#e8e0cc', x + 0.1 + (i % 4) * 0.33, y + 0.22, z - 0.2 + Math.floor(i / 4) * 0.4)
     }
+  } else if (cat === 6 && k === 0) {
+    for (let i = 0; i < 2; i++) {
+      mk(new CylinderGeometry(0.28, 0.32, 0.55, 10), '#f7f3ea', x + 0.3 + i * 0.7, y + 0.2, z, { roughness: 0.95 })
+      mk(new BoxGeometry(0.3, 0.12, 0.02), '#2a5ab0', x + 0.3 + i * 0.7, y + 0.25, z + 0.31)
+    }
+  } else if (cat === 6 && k === 1) {
+    for (let i = 0; i < 8; i++) mk(new SphereGeometry(0.1, 8, 6), '#f4ead6', x + 0.15 + (i % 4) * 0.3, y + 0.08, z - 0.15 + Math.floor(i / 4) * 0.3, { roughness: 0.4 }, [1, 1.3, 1])
+  } else if (cat === 6) {
+    for (let i = 0; i < 4; i++) mk(new BoxGeometry(0.3, 0.12, 0.18), '#f6d860', x + 0.15 + i * 0.33, y + 0.06, z, { roughness: 0.5 })
+  } else if (cat === 7 && k === 0) {
+    for (let i = 0; i < 9; i++) mk(ico(0.13), '#b88a4a', x + 0.1 + (i % 3) * 0.4, y + 0.09, z - 0.25 + Math.floor(i / 3) * 0.25, { flatShading: true }, [1.3, 0.9, 1])
+  } else if (cat === 7) {
+    crateProduce(g, 1, k, x, y, z)
   } else {
     mk(new CylinderGeometry(0.34, 0.26, 0.2, 14), '#f6f2e8', x + 0.55, y + 0.05, z, { roughness: 0.3 })
     for (let i = 0; i < 10; i++) mk(new SphereGeometry(0.07, 7, 6), i % 3 ? '#4a5a22' : '#2a2a1a', x + 0.55 + rnd(-0.22, 0.22), y + 0.17, z + rnd(-0.22, 0.22))
@@ -846,8 +859,22 @@ function buildKitchen(scene) {
       s.add(num)
       put(s, new CylinderGeometry(0.015, 0.015, 3.2, 4), std('#222'), -0.4, 6.7, 1.3, false)
       put(s, new CylinderGeometry(0.015, 0.015, 3.2, 4), std('#222'), 0.4, 6.7, 1.3, false)
+      // oven window on the middle door (the BAKE spot)
+      put(s, new BoxGeometry(0.9, 0.45, 0.03), std('#1a0f0a', { roughness: 0.1, metalness: 0.3, emissive: '#ff7a1a', emissiveIntensity: 0.25 }), 0, 0.95, 1.13, false)
       solidBox(2.5, 0.9, 1.1, x, 0.9, z)
-      stations.push({ x, z })
+      stations.push({
+        x,
+        z,
+        idx,
+        parts: {
+          board: { x: x - 0.1, y: 1.9, z: z - 0.5 },
+          pan: { x: x + 0.3, y: 2.0, z: z + 0.5 },
+          oven: { x, y: 1.0, z: z + 1.15 },
+          pot: { x: x - 1.2, y: 2.4, z: z + 0.3 },
+          season: { x: x - 1.9, y: 2.2, z: z - 0.8 },
+          plate: { x: x - 0.6, y: 1.9, z: z + 0.2 },
+        },
+      })
     }
   }
 
@@ -886,25 +913,33 @@ function buildKitchen(scene) {
     jars.setMatrixAt(k, dummy.matrix)
   }
   g.add(shelfBottles, jars)
-  const CATS = [['PROTEIN', ['#e0504a', '#f08a6a', '#d9a066']], ['GRAINS', ['#f2f0e6', '#e8c372', '#d9a85a']], ['VEG', ['#4fb25a', '#e8832a', '#d6342a']], ['FRUIT', ['#f2c82a', '#f2a33a', '#ff5fa8']], ['SAUCES', ['#b3262e', '#e6c34a', '#3aa655']], ['GARNISH', ['#5cc169', '#9bd35a', '#2f7d3a']]]
+  // [sign, produce visual (crateProduce cat)]
+  const CATS = [['CARBS', 7], ['SAUCES', 4], ['FRUIT', 3], ['GRAINS', 1], ['BAKING', 6], ['GARNISH', 5], ['VEG', 2]]
   const crates = []
-  CATS.forEach(([name, cols], i) => {
-    const z = -13 + i * 5.4
-    put(g, rbox(3.4, 1.0, 3.8, 0.04), flat('#14402a', 0.6), px, 0.5, z)
+  const shelf = (name, vis, z, base, cold) => {
+    put(g, rbox(3.4, 1.0, 3.8, 0.04), base, px, 0.5, z)
     for (let k = 0; k < 3; k++) {
       const cz = z - 1.1 + k * 1.1
       put(g, rbox(1.4, 0.45, 0.95, 0.03), flat('#b98250', 0.75), px - 0.4, 1.22, cz)
       for (const [dx, dz] of [[-1.05, cz - 0.45], [-1.05, cz + 0.45], [0.25, cz - 0.45], [0.25, cz + 0.45]]) put(g, new BoxGeometry(0.08, 0.5, 0.08), flat('#8a5a30', 0.8), px + dx, 1.22, dz, false)
-      crateProduce(g, i, k, px - 1.0, 1.46, cz)
+      crateProduce(g, vis, k, px - 1.0, 1.46, cz)
     }
-    const sg = textPlane(name, 3.2, 0.9, { bg: '#0a0a0a', fg: '#ffffff', border: '#444', size: 80, glow: 0.35 })
+    const sg = textPlane(name, 3.2, 0.9, cold ? { bg: '#10243a', fg: '#9be4ff', border: '#9be4ff', size: 80, glow: 0.8 } : { bg: '#0a0a0a', fg: '#ffffff', border: '#444', size: 80, glow: 0.35 })
     sg.position.set(px - 1.75, 3.2, z)
     sg.rotation.y = -Math.PI / 2
     g.add(sg)
     for (const dz of [-1.5, 1.5]) put(g, new CylinderGeometry(0.02, 0.02, 1.3, 4), std('#222'), px - 1.75, 4.1, z + dz, false)
     solidBox(1.7, 0.6, 1.9, px, 0.6, z)
-    crates.push({ id: name.toLowerCase(), name, x: px - 2.4, z })
-  })
+    crates.push({ id: name.toLowerCase(), name, x: px - 2.4, z, cold: !!cold })
+  }
+  CATS.forEach(([name, vis], i) => shelf(name, vis, -11 + i * 4.9, flat('#14402a', 0.6), false))
+  // COLD ROOM: the proteins, in a frosted bay by the cold-room door (back corner), apart from the pantry
+  shelf('PROTEIN', 0, -18.6, std('#cfe6f2', { roughness: 0.2, metalness: 0.4 }), true)
+  put(g, new BoxGeometry(3.9, 2.6, 0.08), new MeshStandardMaterial({ color: '#bfe8ff', transparent: true, opacity: 0.18, roughness: 0.05, depthWrite: false }), px - 0.1, 1.3, -16.4, false)
+  put(g, new BoxGeometry(3.9, 0.08, 4.4), neon('#9be4ff', 1.2), px - 0.1, 2.62, -18.6, false)
+  const coldLight = new PointLight('#9be4ff', 18, 7, 2)
+  coldLight.position.set(px, 3, -18.6)
+  g.add(coldLight)
   const cold = new Group()
   cold.position.set(ox + W / 2 - 0.35, 0, -19)
   cold.rotation.y = -Math.PI / 2
@@ -1012,6 +1047,35 @@ function buildKitchen(scene) {
   put(g, new BoxGeometry(18.6, 0.06, 0.06), neon('#ffb35a', 1.8), ox, 0.34, jz + 0.88, false)
   put(g, new BoxGeometry(18.6, 0.05, 0.05), neon('#ffb35a', 1.6), ox, 1.46, jz + 0.88, false)
 
+  // THE PASS: where chefs hand their plated dish over to the judges
+  const passZ = -12.4
+  const passX = ox + 6.5 // off to the side so it never blocks the judging shot
+  put(g, rbox(5, 1.3, 1.2, 0.05), std('#c9ced6', { metalness: 0.85, roughness: 0.25 }), passX, 0.65, passZ)
+  put(g, new BoxGeometry(5.2, 0.08, 1.4), std('#e9edf2', { metalness: 0.9, roughness: 0.15 }), passX, 1.34, passZ, false)
+  for (const dx of [-1.6, 0, 1.6]) {
+    put(g, new CylinderGeometry(0.03, 0.03, 1.4, 5), std('#222'), passX + dx, 2.1, passZ, false)
+    put(g, new ConeGeometry(0.35, 0.3, 12, 1, true), std('#b3262e', { side: DoubleSide }), passX + dx, 2.75, passZ, false)
+    put(g, new SphereGeometry(0.12, 8, 6), neon('#ffb35a', 2.2), passX + dx, 2.62, passZ, false)
+  }
+  const passSign = textPlane('THE PASS', 2.4, 0.55, { bg: '#16120f', fg: '#ffe9b0', border: '#e3b13c', size: 64, glow: 0.4 })
+  passSign.position.set(passX, 0.75, passZ + 0.62)
+  g.add(passSign)
+  solidBox(2.5, 0.65, 0.6, passX, 0.65, passZ)
+  // fire extinguishers on the two front pillars (grease fire)
+  const extinguishers = []
+  for (const ex of [-10, 10]) {
+    const e = new Group()
+    e.position.set(ox + ex, 0, 5.05)
+    g.add(e)
+    put(e, new CylinderGeometry(0.2, 0.2, 0.85, 12), std('#d8202a', { roughness: 0.35 }), 0, 0.75, 0)
+    put(e, new SphereGeometry(0.2, 12, 6, 0, 6.28, 0, Math.PI / 2), std('#d8202a', { roughness: 0.35 }), 0, 1.17, 0, false)
+    put(e, new CylinderGeometry(0.05, 0.05, 0.18, 6), std('#222'), 0, 1.38, 0, false)
+    put(e, new BoxGeometry(0.28, 0.05, 0.08), std('#222'), 0.08, 1.46, 0, false)
+    put(e, new CylinderGeometry(0.025, 0.025, 0.5, 5), std('#222'), 0.22, 1.2, 0.05, false).rotation.z = 0.3
+    put(e, new BoxGeometry(0.3, 0.3, 0.02), flat('#ffffff', 0.5), 0, 0.8, 0.2, false)
+    extinguishers.push({ x: ox + ex, z: 5.05, mesh: e })
+  }
+
   // lighting
   for (const jx of [-5, 0, 5]) {
     const sp = new SpotLight('#fff1d4', 520, 36, 0.5, 0.7, 2)
@@ -1063,6 +1127,10 @@ function buildKitchen(scene) {
     judgeZ: -D / 2 + 5,
     balcony: { x: bx, y: 3.5, z: 12 },
     judgeTable: { x: ox, z: jz },
+    pass: { x: passX, z: passZ, y: 1.4 },
+    pantry: { x: px - 2.4, z: 3 },
+    coldRoom: { x: px - 2.4, z: -18.6 },
+    extinguishers,
     setCooking(on) {
       cookingOn = on
       flames.forEach((f, i) => (f.visible = on && (i === 1 || i % 3 === 0)))
