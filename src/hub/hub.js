@@ -81,13 +81,15 @@ const PRACTICE_LIST = [
   ['plate', 'Plate Up', '\u{1F37D}️'],
 ]
 const PRACTICE_CAP = 60 // Wins per day from practice
+const STREAK_STEP = 0.1 // each top-half finish in a row after the first adds +10% of the audition payout...
+const STREAK_MAX = 0.5 // ...capped at +50%
 
 export async function createHub({ scene, camera, renderer, getAvatar }) {
   // --- save ----------------------------------------------------------------------------
   // Progress lives ONLY on the game server (backend PlazaRoom `saveProgress`, Mongo `chefs`): nothing
   // is kept in the browser. A signed-in player's save arrives with `progress` once the plaza room
   // answers; a guest (or an offline session) keeps a fresh save for this page only.
-  const fresh = () => ({ coins: 0, owned: {}, hat: null, daily: 0, stats: {}, awards: {}, contestant: 789, xp: 0, level: 1, apron: false, failStreak: 0, pb: {}, prac: { d: '', earned: 0 }, chal: {} })
+  const fresh = () => ({ coins: 0, owned: {}, hat: null, daily: 0, stats: {}, awards: {}, contestant: 789, xp: 0, level: 1, apron: false, failStreak: 0, winStreak: 0, bestStreak: 0, firstRun: '', pb: {}, prac: { d: '', earned: 0 }, chal: {} })
   let save = fresh()
   try {
     localStorage.removeItem(SAVE_KEY) // an old browser save from earlier builds: never read, never written
@@ -447,6 +449,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       ui.toast('You took too long at the front - you left the line', 'bad')
     }
   })
+  let regBonusPaid = false // the desk's +50 Wins: first registration of this session only
   async function registration() {
     const tok = ++regToken
     mode = 'register'
@@ -484,8 +487,12 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       ui.speech.show(false)
       showLine(true)
       stat('registered')
-      const bonus = addCoins(50)
-      ui.toast(`Registered! +${bonus} Wins`, 'good')
+      // The desk bonus is paid once per session, so looping the line is not a Wins farm.
+      if (!regBonusPaid) {
+        regBonusPaid = true
+        ui.toast(`Registered! +${addCoins(50)} Wins`, 'good')
+      } else ui.toast('Registered! Good luck, chef!', 'good')
+      if (save.firstRun !== new Date().toDateString()) setTimeout(() => ui.toast("Today's first audition pays DOUBLE Wins!", 'good'), 1600)
       fx.confetti(player.position.x, 2.2, player.position.z, 90)
       sfx.fanfare()
       sfx.confetti()
@@ -497,18 +504,10 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       refill()
       setView(Math.PI * 0.75, 0.3, 8)
       await wait(2800, tok)
-      if (save.apron) comingSoon()
-      else enterHolding(tok)
+      // Apron holders audition again too (Encore runs) until the Main Competition is built.
+      enterHolding(tok)
     } catch (e) {
       if (e !== CANCEL) throw e
-    }
-  }
-
-  function comingSoon() {
-    ui.fade(true, `<h1 class="o">MAIN COMPETITION</h1><p>You already wear the white apron!</p><p>The escalating rounds and off-site challenges are coming soon.</p><button class="btn o" id="back-hub" style="background:linear-gradient(#a6ff2e,#52d400)">Return to Hub</button>`)
-    document.getElementById('back-hub').onclick = () => {
-      sfx.click()
-      toPlaza()
     }
   }
 
@@ -711,6 +710,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     playerPos: () => player.renderPosition,
     marker,
     finish: (r) => endCooking(r),
+    auditionBonus,
+    hasApron: () => !!save.apron,
     assist: () => Math.min(3, save.failStreak || 0),
     xp: addXp,
     pb: recordPb,
@@ -1209,6 +1210,36 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     cooking.start()
   }
 
+  // Replay bonuses on top of the audition payout (`base`, before the Double Wins pass): the day's first
+  // audition pays double, and each top-half finish in a row after the first adds STREAK_STEP (capped).
+  // Called once per finished audition, before endCooking, while save.apron still says whether this was
+  // the first pass. Pays the extra itself and returns what the results screen shows.
+  function auditionBonus(pass, base) {
+    const encore = pass && !!save.apron
+    const lines = []
+    let coins = 0
+    const today = new Date().toDateString()
+    if (save.firstRun !== today) {
+      save.firstRun = today
+      const got = addCoins(base)
+      coins += got
+      lines.push(`Daily first run +${got}`)
+    }
+    const lostStreak = pass ? 0 : save.winStreak || 0
+    if (pass) {
+      save.winStreak = (save.winStreak || 0) + 1
+      save.bestStreak = Math.max(save.bestStreak || 0, save.winStreak)
+      const k = Math.min(STREAK_MAX, (save.winStreak - 1) * STREAK_STEP)
+      if (k > 0) {
+        const got = addCoins(Math.round(base * k))
+        coins += got
+        lines.push(`${save.winStreak}-win streak +${got}`)
+      }
+    } else save.winStreak = 0
+    persist()
+    return { coins, lines, streak: save.winStreak, lostStreak, encore }
+  }
+
   function endCooking(r) {
     cooking.stop()
     net.leave()
@@ -1222,11 +1253,17 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       bloxity.submitScore('best-score', Math.round(r.score * 100))
     }
     addXp(r.pass ? 80 : 25 + Math.round(r.score * 30))
+    const b = r.bonus || { coins: 0, lines: [], streak: 0, lostStreak: 0, encore: false }
     if (r.pass) {
-      save.apron = true
+      // The apron, its award (+150, once via save.awards) and the celebration belong to the first pass;
+      // stat('aprons') keeps counting every pass.
+      if (!b.encore) {
+        save.apron = true
+        applyCosmetics(getAvatar())
+        sendLook()
+      }
       save.failStreak = 0
       stat('aprons')
-      applyCosmetics(getAvatar())
       sfx.fanfare()
     } else save.failStreak = (save.failStreak || 0) + 1
     persist()
@@ -1238,11 +1275,15 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       .map((e, k) => `<div class="rr ${e.you ? 'me' : ''}"><span>${k + 1}</span><span>${e.name}</span><b>${pct(e.score)}%</b></div>`)
       .join('')
     const weakPct = pct(r.q[r.weak])
-    const title = r.pass ? 'WHITE APRON!' : r.closeCall ? 'SO CLOSE!' : 'NOT TODAY'
+    const title = r.pass ? (b.encore ? 'TOP HALF AGAIN!' : 'WHITE APRON!') : r.closeCall ? 'SO CLOSE!' : 'NOT TODAY'
     const assist = !r.pass ? `<div class="chip">Comeback assist active: bigger green zones + extra cooking time next try</div>` : ''
+    const passLine = b.encore
+      ? `Top half again!${b.streak > 1 ? ` Win streak: ${b.streak} - keep it going for a bigger bonus.` : ' Pass again in a row to start a win streak bonus.'}`
+      : 'You ranked in the top half of the real chefs. Your white apron is yours for good!'
+    const failLine = (r.closeCall ? 'You just missed the cut. Close call bonus earned!' : 'Every try pays: Wins, XP and a tip are yours.') + (b.lostStreak > 1 ? ` Your ${b.lostStreak}-win streak ended.` : '')
     const html = `<div class="res">
       <h1 class="o ${r.pass ? 'pass' : 'fail'}">${title}</h1>
-      <p class="sub">${r.of > 1 ? `You placed #${r.rank} of ${r.of} real chefs. ` : ''}${r.pass ? 'You ranked in the top half of the real chefs. Your white apron is yours for good!' : r.closeCall ? 'You just missed the cut. Close call bonus earned!' : 'Every try pays: Wins, XP and a tip are yours.'}</p>
+      <p class="sub">${r.of > 1 ? `You placed #${r.rank} of ${r.of} real chefs. ` : ''}${r.pass ? passLine : failLine}</p>
       <div class="cols">
         <div class="col">
           ${bar('Mystery ingredient', r.cats.mystery)}${bar('Technique', r.cats.technique)}${bar('Presentation + speed', r.cats.presentation)}
@@ -1255,9 +1296,9 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
           <p class="rule">Pass: top half of the real chefs and at least 50%.</p>
         </div>
       </div>
-      <div class="pay"><span>+${r.coins} Wins</span><span>+${r.pass ? 80 : 25 + Math.round(r.score * 30)} XP</span>${r.perfects ? `<span>${r.perfects} Perfect${r.perfects > 1 ? 's' : ''}</span>` : ''}</div>
+      <div class="pay"><span>+${r.coins} Wins</span><span>+${r.pass ? 80 : 25 + Math.round(r.score * 30)} XP</span>${r.perfects ? `<span>${r.perfects} Perfect${r.perfects > 1 ? 's' : ''}</span>` : ''}${b.lines.map((l) => `<span>${l}</span>`).join('')}</div>
       <div class="btns">
-        ${r.pass ? '' : '<button class="btn o gr" id="res-again">▶ Try Again</button>'}
+        <button class="btn o gr" id="res-again">${r.pass ? '▶ Audition Again' : '▶ Try Again'}</button>
         ${r.pass && r.weak ? '' : `<button class="btn o bl" id="res-prac">\u{1F373} Practise ${r.tip[0]}</button>`}
         <button class="btn o" id="res-back" style="background:linear-gradient(#8a93c9,#5b64a0)">Back to the plaza</button>
       </div>
@@ -2103,5 +2144,5 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     }
   }
 
-  return { update, postCamera, applyCosmetics, ui, save: () => save, get mode() { return mode }, debug: { net, lobby, plazaRemotes, muted, holdStations, remotes, cooking, endCooking, stages, joinLine, skipToFront: () => $('b-skipend').click(), serve: serveFront, startRain, killAll, scareAll, line, crowd } }
+  return { update, postCamera, applyCosmetics, ui, save: () => save, get mode() { return mode }, debug: { net, lobby, plazaRemotes, muted, holdStations, remotes, cooking, endCooking, auditionBonus, stages, joinLine, skipToFront: () => $('b-skipend').click(), serve: serveFront, startRain, killAll, scareAll, line, crowd } }
 }
