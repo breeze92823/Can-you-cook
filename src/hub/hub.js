@@ -29,6 +29,7 @@ import { createParticles } from './particles.js'
 import { createUI } from './ui.js'
 import { CORR, HOLD, KITCHEN, buildStages } from './stages.js'
 import { createCooking } from './cooking.js'
+import { createNet } from './net.js'
 
 // The hub: plaza + crowd + the whole "join the line -> register" flow, the HUD
 // actions (kill / scare / emoji / shuffle / tomato rain / chaos), shop, rewards,
@@ -622,8 +623,10 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
 
   let guess = null // the holding-room mystery-ingredient vote
   let ready = false
+  const net = createNet() // the shared Audition lobby (falls back to solo when the server is down)
+  const remotes = new Map() // sessionId -> Npc driven by that player's relayed pose
   const cooking = createCooking({
-    ui, sfx, fx, stages, crowd, ox0: 0,
+    ui, sfx, fx, stages, crowd, ox0: 0, net,
     releasePlayer: () => (player.locked = false),
     lockPlayer: () => (player.locked = true),
     teleport: tele, setView, fadeTo,
@@ -647,6 +650,67 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       guess = null
     },
   })
+
+  // Joins the shared lobby for this audition group (up to 8 real chefs). Offline = solo with NPCs.
+  async function connectLobby(tok) {
+    const name = (save.chefName ||= 'Chef_' + Math.floor(1000 + Math.random() * 9000))
+    persist()
+    const ok = await net.connect({ name, assist: Math.min(3, save.failStreak || 0) })
+    if (tok !== regToken || mode !== 'holding') {
+      net.leave()
+      return
+    }
+    if (!ok) {
+      ui.toast('Lobby server offline - auditioning solo with NPC rivals')
+      return
+    }
+    holdT = net.remaining()
+    ui.toast(`Joined the lobby: ${net.seatCount()}/8 chefs`, 'good')
+    net.on('left', () => {
+      clearRemotes()
+      if (mode !== 'finished' && mode !== 'free') ui.toast('Lost connection to the lobby - finishing solo')
+    })
+  }
+
+  function clearRemotes() {
+    for (const n of remotes.values()) crowd.remove(n)
+    remotes.clear()
+  }
+
+  // Sends our pose ~10x/s and draws every other real chef in the lobby from theirs.
+  let poseT = 0
+  function syncRemotes(dt) {
+    if (!net.online) {
+      if (remotes.size) clearRemotes()
+      return
+    }
+    poseT -= dt
+    if (poseT <= 0) {
+      poseT = 0.1
+      const p = player.renderPosition
+      net.send('pose', { x: p.x, y: p.y, z: p.z, yaw: player.facing, speed: Math.hypot(player.velocity.x, player.velocity.z) })
+    }
+    const seen = new Set()
+    for (const o of net.others()) {
+      if (!o.connected) continue
+      seen.add(o.id)
+      let n = remotes.get(o.id)
+      if (!n) {
+        n = crowd.spawn({ name: o.name, x: o.x, z: o.z, yaw: o.yaw })
+        n.remote = { x: o.x, y: o.y, z: o.z, yaw: o.yaw, speed: 0 }
+        remotes.set(o.id, n)
+        ui.toast(`${o.name} joined your group (${net.seatCount()}/8)`)
+      }
+      Object.assign(n.remote, { x: o.x, y: o.y, z: o.z, yaw: o.yaw, speed: o.speed })
+    }
+    for (const [id, n] of remotes) {
+      if (!seen.has(id)) {
+        crowd.remove(n)
+        remotes.delete(id)
+        ui.toast('A chef left the lobby')
+      }
+    }
+  }
 
   async function enterHolding(tok) {
     ui.fade(true, '')
@@ -685,17 +749,19 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     const opts = [real, ...cooking.MYSTERY.filter((n) => n !== real).sort(() => Math.random() - 0.5).slice(0, 3)].sort(() => Math.random() - 0.5)
     ui.vote(true, opts, (n) => {
       guess = n
+      net.send('guess', { name: n })
       sfx.pop()
       ui.toast(`You guessed ${n}! We'll see at the reveal`)
     })
     ui.toast('Practice any minigame while you wait!')
+    connectLobby(tok)
   }
 
   function holdUpdate(dt, t) {
     stages.hold.update(t)
     if (!called) {
-      holdT -= dt
-      $('hold-label').textContent = 'Until Your Audition ' + fmtT(holdT)
+      holdT = net.online ? net.remaining() : holdT - dt
+      $('hold-label').textContent = 'Until Your Audition ' + fmtT(holdT) + (net.online ? ` · ${net.seatCount()}/8 chefs` + (ready ? ' · you are READY' : '') : '')
       $('bigtimer').textContent = fmtT(holdT)
     }
     for (const n of holdNpcs) {
@@ -718,7 +784,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
         n.walkTo(HOLD.door.x, HOLD.door.z + 1.2, { speed: 3, append: true, then: (m) => { fx.poof(m.x, 1, m.z, { count: 6 }); holdNpcs.splice(holdNpcs.indexOf(m), 1); crowd.remove(m) } })
       }
     }
-    if (holdT <= 0 && !called) {
+    const callNow = net.online ? ['called', 'walk', 'reveal'].includes(net.phase()) : holdT <= 0
+    if (callNow && !called) {
       called = true
       const no = save.contestant - 1
       stages.hold.board.set(no, 'YOU')
@@ -730,7 +797,9 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     if (called) {
       doorOpen = Math.min(1, doorOpen + dt * 0.8)
       stages.hold.setDoor(doorOpen)
-      if (Math.hypot(player.position.x - HOLD.door.x, player.position.z - HOLD.door.z) < 3.4 && mode === 'holding') cutscene()
+      // Online, the walk starts for the whole group when the server's call ends, wherever you stand.
+      const atDoor = Math.hypot(player.position.x - HOLD.door.x, player.position.z - HOLD.door.z) < 3.4
+      if ((atDoor || (net.online && ['walk', 'reveal'].includes(net.phase()))) && mode === 'holding') cutscene()
     }
   }
 
@@ -782,6 +851,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
 
   function endCooking(r) {
     cooking.stop()
+    net.leave()
+    clearRemotes()
     mode = 'finished'
     player.locked = true
     stat('auditions')
@@ -798,7 +869,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     const bar = (name, v) => `<div class="rb"><span>${name}</span><div class="bar"><i style="width:${pct(v)}%"></i></div><b>${pct(v)}%</b></div>`
     const rows = r.board
       .slice()
-      .sort((a, b) => (a.you ? -1 : b.you ? 1 : 0) || b.score - a.score)
+      .sort((a, b) => (a.npc ? 1 : 0) - (b.npc ? 1 : 0) || b.score - a.score)
       .map((e, k) => `<div class="rr ${e.you ? 'me' : ''}"><span>${k + 1}</span><span>${e.name}${e.npc ? ' <small>NPC</small>' : ''}</span><b>${pct(e.score)}%</b></div>`)
       .join('')
     const weakPct = pct(r.q[r.weak])
@@ -806,7 +877,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     const assist = !r.pass ? `<div class="chip">Comeback assist active: bigger green zones + extra cooking time next try</div>` : ''
     const html = `<div class="res">
       <h1 class="o ${r.pass ? 'pass' : 'fail'}">${title}</h1>
-      <p class="sub">${r.pass ? 'You ranked in the top half of the real chefs. Your white apron is yours for good!' : r.closeCall ? 'You just missed the cut. Close call bonus earned!' : 'Every try pays: Wins, XP and a tip are yours.'}</p>
+      <p class="sub">${r.of > 1 ? `You placed #${r.rank} of ${r.of} real chefs. ` : ''}${r.pass ? 'You ranked in the top half of the real chefs. Your white apron is yours for good!' : r.closeCall ? 'You just missed the cut. Close call bonus earned!' : 'Every try pays: Wins, XP and a tip are yours.'}</p>
       <div class="cols">
         <div class="col">
           ${bar('Mystery ingredient', r.cats.mystery)}${bar('Technique', r.cats.technique)}${bar('Presentation + speed', r.cats.presentation)}
@@ -855,6 +926,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
 
   function toPlaza() {
     regToken++
+    net.leave()
+    clearRemotes()
     showLine(true)
     cooking.stop()
     for (const n of holdNpcs) crowd.remove(n)
@@ -1213,7 +1286,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   }
   $('b-skipend').onclick = () => {
     if (mode === 'holding') {
-      holdT = Math.min(holdT, 0)
+      if (net.online) net.send('ready')
+      else holdT = Math.min(holdT, 0)
       return
     }
     if (mode !== 'free' && mode !== 'queue') return
@@ -1253,8 +1327,14 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       // player is Ready - here that is just you, the other seven contestants are NPCs.
       ready = true
       const v = addCoins(10)
-      ui.toast(`You're READY! VIP perk +${v} Wins. All contestants ready - starting!`, 'good')
-      holdT = 0
+      if (net.online) {
+        // Buyer only: the group starts once EVERY real chef is Ready (or when the shared timer ends).
+        net.send('ready')
+        ui.toast(`You're READY! VIP perk +${v} Wins. Waiting for the other chefs (${net.seatCount()}/8)`, 'good')
+      } else {
+        ui.toast(`You're READY! VIP perk +${v} Wins. All contestants ready - starting!`, 'good')
+        holdT = 0
+      }
     }
   }
   $('b-throw').onclick = throwT
@@ -1288,6 +1368,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     joinCooldown -= dt
     const p = player.renderPosition
     focus.set(p.x, p.y, p.z)
+
+    plaza.setJoinVisible(mode === 'free')
 
     // join trigger
     if (mode === 'free' && joinCooldown <= 0 && !ui.panelOpen()) {
@@ -1372,6 +1454,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       }
     }
     if (mode === 'holding') holdUpdate(dt, t)
+    syncRemotes(dt)
     if (cooking.active) {
       cooking.update(dt, t)
       const K = stages.kitchen
@@ -1492,5 +1575,5 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     }
   }
 
-  return { update, postCamera, applyCosmetics, ui, save: () => save, get mode() { return mode }, debug: { cooking, endCooking, stages, joinLine, skipToFront: () => $('b-skipend').click(), serve: serveFront, startRain, killAll, scareAll, line, crowd } }
+  return { update, postCamera, applyCosmetics, ui, save: () => save, get mode() { return mode }, debug: { net, remotes, cooking, endCooking, stages, joinLine, skipToFront: () => $('b-skipend').click(), serve: serveFront, startRain, killAll, scareAll, line, crowd } }
 }

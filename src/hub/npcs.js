@@ -117,6 +117,24 @@ export class Npc {
   update(dt, t) {
     const p = this.group.position
     let moving = 0
+    if (this.remote) {
+      // A real player in the same lobby: follow the pose the server relays (smoothed).
+      const r = this.remote
+      const d = Math.hypot(r.x - p.x, r.z - p.z)
+      if (d > 8) {
+        p.x = r.x
+        p.z = r.z
+      } else {
+        const k = 1 - Math.exp(-10 * dt)
+        p.x += (r.x - p.x) * k
+        p.z += (r.z - p.z) * k
+      }
+      p.y = r.y
+      this.yaw = turn(this.yaw, r.yaw, 12 * dt)
+      this.group.rotation.y = this.yaw
+      this.animator?.update(dt, { grounded: true, speed: r.speed, verticalVelocity: 0, turn: 0 })
+      return
+    }
     if (this.down) {
       this.downT += dt
       const fall = Math.min(1, this.downT / 0.28)

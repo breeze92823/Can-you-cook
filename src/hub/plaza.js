@@ -674,6 +674,12 @@ export function buildPlaza(scene, fx) {
   return {
     root,
     callNo,
+    // The join sign + ring only show while the player is free to join (not while queued or in a cutscene).
+    setJoinVisible(v) {
+      joinGroup.visible = v
+      ring.visible = v
+      ring2.visible = v
+    },
     update(dt, t, focus) {
       for (const u of updaters) u(dt, t, focus)
     },
