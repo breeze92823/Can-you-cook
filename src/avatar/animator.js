@@ -4,8 +4,9 @@
 // cycle at two depths, its phase advancing with distance travelled so the feet
 // stay planted at any speed. Writes only to bones and the avatar root's
 // rotation / position.y (the player group owns world placement).
+import { Euler, Quaternion } from 'three'
 import { ANIM } from '../config.js'
-import { PlayerRig, PoseBuffer } from './rig.js'
+import { BONE_INDEX, PlayerRig, PoseBuffer } from './rig.js'
 
 const TAU = Math.PI * 2
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v)
@@ -18,6 +19,10 @@ const kneeCurve = (phase) => {
 }
 
 const L = ANIM.locomotion
+const DEG = Math.PI / 180
+const EULER = new Euler()
+const QUAT = new Quaternion()
+const EMOTE_BONES = ['Rig1', 'Spine1', 'Spine2', 'ArmR_Offset', 'ArmR1', 'ArmR2', 'ArmL_Offset', 'ArmL1', 'ArmL2', 'Neck_Offset', 'Neck1', 'LegR_Offset', 'LegR1', 'LegR2', 'LegL_Offset', 'LegL1', 'LegL2']
 
 export function makeAnimator(root) {
   if (!root) return null
@@ -32,6 +37,12 @@ class PlayerAnimator {
   constructor(root) {
     this.root = root
     this.rig = new PlayerRig(root)
+    // Bind-pose quaternions of every bone an emote may drive (incl. the *_Offset shoulder / hip bones).
+    this.emoteRest = {}
+    for (const name of EMOTE_BONES) {
+      const bone = root.nodes?.[name]
+      if (bone) this.emoteRest[name] = { bone, rest: bone.quaternion.clone() }
+    }
     this.target = new PoseBuffer()
     this.from = new PoseBuffer()
     this.output = new PoseBuffer()
@@ -60,7 +71,63 @@ class PlayerAnimator {
     this.writePose(dt, input)
     this.blend(dt)
     this.rig.applyPose(this.output)
+    if (this.emote) {
+      this.applyEmote(dt, input)
+      this.emoteDirty = true
+    } else if (this.emoteDirty) {
+      this.emoteDirty = false
+      for (const name in this.emoteRest) this.emoteRest[name].bone.quaternion.copy(this.emoteRest[name].rest)
+    }
     this.applyVisual(dt, input)
+  }
+
+  // Boxity emote: clip = { len, loop, tracks: { Bone: [[t, xDeg, yDeg, zDeg], ...] } }, degrees as deltas
+  // over the bind pose, smoothstep between keys. Blends in over 0.1 s and ends when the player moves.
+  playEmote(clip) {
+    this.emote = clip && clip.tracks ? { clip, t: 0, blend: 0 } : null
+  }
+
+  stopEmote() {
+    this.emote = null
+  }
+
+  applyEmote(dt, input) {
+    const e = this.emote
+    if (input.speed > L.idleSpeed || !input.grounded) {
+      this.emote = null
+      return
+    }
+    const { len, loop, tracks } = e.clip
+    e.t += dt
+    e.blend = Math.min(1, e.blend + dt / 0.1)
+    if (!loop && e.t >= len + 0.2) {
+      this.emote = null
+      return
+    }
+    const time = loop ? e.t % len : Math.min(e.t, len)
+    for (const name in tracks) {
+      const keys = tracks[name]
+      const slot = this.emoteRest[name]
+      if (!keys?.length || !slot) continue
+      let a = keys[0]
+      let b = keys[keys.length - 1]
+      let s = 0
+      if (time > keys[0][0] && time < keys[keys.length - 1][0]) {
+        for (let i = 0; i < keys.length - 1; i++) {
+          if (time >= keys[i][0] && time <= keys[i + 1][0]) {
+            a = keys[i]
+            b = keys[i + 1]
+            break
+          }
+        }
+        s = (time - a[0]) / (b[0] - a[0] || 1)
+        s = s * s * (3 - 2 * s)
+      } else if (time <= keys[0][0]) b = a
+      else a = b
+      const k = DEG * e.blend
+      EULER.set(lerp(a[1], b[1], s) * k, lerp(a[2], b[2], s) * k, lerp(a[3], b[3], s) * k, 'XYZ')
+      slot.bone.quaternion.copy(slot.rest).multiply(QUAT.setFromEuler(EULER))
+    }
   }
 
   resolveState(dt, input) {

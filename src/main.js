@@ -1,3 +1,4 @@
+import * as THREE from 'three'
 import { ACESFilmicToneMapping, Clock, Group, PCFSoftShadowMap, PerspectiveCamera, Scene, SRGBColorSpace, WebGLRenderer } from 'three'
 import { CAMERA, graphicsPreset, RENDER } from './config.js'
 import * as bloxity from './bloxity.js'
@@ -13,6 +14,8 @@ import { createPostFx } from './postfx.js'
 import { setNeonBloom } from './propkit.js'
 import { buildDefaultCharacter, loadBaseCharacter } from './avatar/character.js'
 import { applyProportions, attachEquippedAccessories } from './avatar/loader.js'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { holdAudio, setPortalVolumes } from './hub/audio.js'
 import { disposeAnimator, makeAnimator } from './avatar/animator.js'
 
 // Boot order: Bloxity SDK -> renderer -> Rapier (async wasm) -> ground + sky + lighting,
@@ -24,6 +27,8 @@ let postfx = null
 // Settings come from the portal's settings menu (or their defaults offline).
 function applySetting(key, value) {
   if (key === 'camera_sensitivity') setCameraSensitivity(value)
+  else if (key === 'master_volume' || key === 'music_volume')
+    setPortalVolumes(bloxity.settings.master_volume / 100, bloxity.settings.music_volume / 100)
   else if (key === 'fullscreen') bloxity.requestFullscreen(value)
   else if (key === 'graphics_quality' && renderer) {
     const next = graphicsPreset(value)
@@ -37,6 +42,23 @@ function applySetting(key, value) {
 }
 bloxity.onSetting(applySetting)
 bloxity.init()
+bloxity.defineLeaderboards() // Boxity draws the trophy button + panel
+bloxity.declareAdScreens()
+
+// Ad breaks (midroll or rewarded): pause the simulation and mute until Boxity says it is over.
+let adBreak = false
+bloxity.onAdBreak(
+  () => {
+    adBreak = true
+    holdAudio(true)
+    bloxity.gameplayEnd()
+  },
+  () => {
+    adBreak = false
+    holdAudio(false)
+    bloxity.gameplayStart()
+  },
+)
 
 // --- Renderer ---------------------------------------------------------------
 const preset = graphicsPreset(bloxity.settings.graphics_quality)
@@ -84,6 +106,7 @@ let avatar = null
 let animator = null
 let generation = 0
 let avatarReady = false
+let kitHandle = null // Bloxity character-kit handle for the current avatar (null = manual cosmetics)
 
 let hub = null
 function setAvatar(next) {
@@ -106,7 +129,20 @@ async function loadAvatar() {
     const group = await loadBaseCharacter()
     if (mine !== generation) return
     const equipped = bloxity.authState.user ? bloxity.getEquippedAvatar() : null
-    await attachEquippedAccessories(group, equipped, { skinTextureUrl: bloxity.getSkinTextureUrl() })
+    // Prefer the portal's character kit; fall back to the manual cosmetics when it can't draw the look.
+    const kit = bloxity.authState.user ? await bloxity.dressWithKit(THREE, GLTFLoader, group) : null
+    if (mine !== generation) {
+      kit?.dispose()
+      return
+    }
+    if (kit) {
+      kitHandle?.dispose()
+      kitHandle = kit
+    } else {
+      kitHandle?.dispose()
+      kitHandle = null
+      await attachEquippedAccessories(group, equipped, { skinTextureUrl: bloxity.getSkinTextureUrl() })
+    }
     if (mine !== generation) return
     applyProportions(group, bloxity.authState.user ? bloxity.getProportions() : null)
     setAvatar(group)
@@ -141,8 +177,9 @@ const clock = new Clock()
 let shownLoading = true
 let readySince = 0
 
-renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 0.1) // clamp huge frames (tab switch, breakpoint)
+const frame = () => {
+  const frameDt = Math.min(clock.getDelta(), 0.1) // clamp huge frames (tab switch, breakpoint)
+  const dt = adBreak ? 0 : frameDt
   const elapsed = clock.elapsedTime
 
   stepPhysics(dt) // runs the player controller + world at the fixed rate, interpolates bodies
@@ -172,9 +209,21 @@ renderer.setAnimationLoop(() => {
       bloxity.notifyFirstFrame()
     }
   }
-})
+}
+renderer.setAnimationLoop(frame)
 
 window.addEventListener('beforeunload', bloxity.teardown)
+
+// --- Emotes + chat bubbles (Boxity draws the buttons / chat; the game plays the result) ---
+bloxity.prefetchParty()
+bloxity.registerPlayWithFriends()
+bloxity.installEmotes(
+  (clip) => animator?.playEmote(clip),
+  () => animator?.stopEmote(),
+)
+bloxity.onChatMessage((msg) => {
+  if (msg?.isLocalPlayer && avatar) bloxity.attachChatBubble(THREE, avatar, msg)
+})
 
 // Dev-only console hook, e.g. __game.teleport(-24, 0, 6, Math.PI / 2)
 if (import.meta.env.DEV) {
@@ -182,5 +231,5 @@ if (import.meta.env.DEV) {
     resetPlayer({ x, y, z }, facing)
     syncYawToPlayer()
   }
-  window.__game = { hub, player, scene, renderer, camera, postfx, bodies: bodyCount, toggleMode, teleport }
+  window.__game = { frame, hub, player, scene, renderer, camera, postfx, bodies: bodyCount, toggleMode, teleport }
 }

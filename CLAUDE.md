@@ -1,3 +1,9 @@
+# Can You Cook? (frontend) - READ FIRST
+NOTE: the sections below are the old "Bowling Roll" base notes and are partly stale. This repo is now **Can You Cook?** (`GAME_SLUG` `can-you-cook`): `src/hub/` holds the whole game (plaza, queue, registration, holding room, audition kitchen, shop, rewards). Backend: `../Can-you-cook-backend`.
+- **No bots**: the only NPC left is the receptionist (plus judges in the kitchen). The line, plaza and kitchen hold real players only; rival chefs, queue NPCs and wanderers were removed (client and server).
+- **Bloxity integrations** (all in `src/bloxity.js`, every call guarded; nothing here is Gems/Robux): ad breaks (pause + mute in `main.js`), rewarded ads (Rewards panel, token checked by the server's `rewards` room, fallback to the Bloxity API), screen-ad declaration, leaderboards (`wins`, `chef-level` client-side; `best-score`, `weekly-auditions` server-side when online), badge listener, chat bubbles, emotes (`animator.playEmote`), portal volume settings, character kit (`dressWithKit`, falls back to manual cosmetics), matchmaker multiplayer + room invites + `?instantMultiplayer=true` private rooms (`src/hub/net.js`), friend-join toasts.
+- Not built: Gems/store, death screen, platform hub/avatar shop calls, own-server party play.
+
 # Bowling Roll
 
 ## Repos

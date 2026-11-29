@@ -381,3 +381,236 @@ export function requestFullscreen(on) {
     // Ignore.
   }
 }
+
+// ============================================================================
+// Extra Bloxity integrations (everything except Gems, which this game never sells).
+// ============================================================================
+const safe = (fn, fallback = null) => {
+  try {
+    return fn() ?? fallback
+  } catch {
+    return fallback
+  }
+}
+
+// --- Ads ---------------------------------------------------------------------
+// Boxity may start a midroll at any time: the game MUST pause + mute on start and resume on end.
+export function onAdBreak(onStart, onEnd) {
+  const SDK = sdk()
+  if (!SDK?.ads) return () => {}
+  const offs = [
+    safe(() => SDK.ads.onBreakStart((info) => onStart?.(info))),
+    safe(() => SDK.ads.onBreakEnd((info) => onEnd?.(info))),
+  ]
+  return () => offs.forEach((off) => typeof off === 'function' && safe(off))
+}
+
+// Checks a reward token with the Bloxity API (each token verifies once, for this game, within 5 minutes).
+// Grant the reward only when this resolves true.
+export async function verifyAdReward(rewardToken) {
+  if (!rewardToken) return false
+  try {
+    const res = await fetch(`${apiUrl()}/v1/ads/reward/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ gameSlug: GAME_SLUG, rewardToken }),
+    })
+    const out = res.ok ? await res.json() : null
+    return !!out?.valid
+  } catch {
+    return false
+  }
+}
+
+export const rewardedAdsAvailable = () => !!safe(() => sdk()?.ads?.isAvailable?.(), false)
+
+// Resolves { status, rewardToken?, test?, reason? }; never rejects. Grant only on status 'completed'.
+export async function showRewardedAd(placement = 'extra-wins') {
+  try {
+    return (await sdk().ads.showRewarded(placement)) || { status: 'error' }
+  } catch {
+    return { status: 'error' }
+  }
+}
+
+// Which screens this game has, for Boxity's banner slots. Gameplay banners stay off (show: false).
+export function declareAdScreens() {
+  safe(() => sdk()?.ads?.declareScreens?.({ menu: {}, panel: {}, results: {}, gameplay: { show: false } }))
+}
+// Shows the banner layout for a screen type ('menu' | 'panel' | 'results'); returns a handle or null.
+export function showAdScreen(type) {
+  return safe(() => sdk()?.ads?.screen?.(type))
+}
+export function hideAdScreen() {
+  safe(() => sdk()?.ads?.hideScreen?.())
+}
+
+// --- Leaderboards ------------------------------------------------------------
+// Boards are created on first declaration; the portal draws the trophy button + panel itself.
+export const BOARDS = [
+  { id: 'wins', label: 'Most Wins', order: 'desc', mode: 'best', format: 'compact' },
+  { id: 'chef-level', label: 'Chef Level', order: 'desc', mode: 'best' },
+  { id: 'best-score', label: 'Best Audition', order: 'desc', mode: 'best' },
+  { id: 'weekly-auditions', label: 'Weekly Auditions', order: 'desc', mode: 'sum', reset: 'weekly' },
+]
+export function defineLeaderboards() {
+  safe(() => sdk()?.leaderboard?.define?.(BOARDS))
+}
+const lastSubmitted = {}
+// Submits a final score; skips repeats of the same value ('sum' boards always send the delta).
+export function submitScore(board, score) {
+  const n = Math.floor(Number(score))
+  if (!Number.isFinite(n) || n <= 0) return
+  const sum = BOARDS.find((b) => b.id === board)?.mode === 'sum'
+  if (!sum && lastSubmitted[board] === n) return
+  const p = safe(() => sdk()?.leaderboard?.submit?.(board, n))
+  // Remember a value only once Boxity accepted it (null = no signed-in player yet), so a guest's
+  // score is sent again after sign-in.
+  p?.then?.((r) => {
+    if (r) lastSubmitted[board] = n
+  })?.catch?.(() => {})
+}
+export const openLeaderboard = (board) => !!safe(() => sdk()?.leaderboard?.open?.(board), false)
+export const getTop = (board, opts) => safe(() => sdk()?.leaderboard?.getTop?.(board, opts), Promise.resolve(null))
+
+// --- Badges / ribbons (effects only: Boxity draws the popup; awards come from the game server) ---
+export function onBadgeEarned(fn) {
+  const off = safe(() => sdk()?.badges?.onEarned?.(fn))
+  return typeof off === 'function' ? off : () => {}
+}
+export const getBadges = () => safe(() => sdk()?.badges?.getAll?.(), Promise.resolve([]))
+
+// --- Chat ------------------------------------------------------------------------
+// fn({ userId, username, text, isGif, isLocalPlayer }) for every room message (opt-in by subscribing).
+export function onChatMessage(fn) {
+  const off = safe(() => sdk()?.chat?.onMessage?.(fn))
+  return typeof off === 'function' ? off : () => {}
+}
+// Speech bubble over a three.js object; the SDK trims the text and removes the bubble itself.
+export function attachChatBubble(THREE, target, message, options) {
+  const text = safe(() => sdk()?.chat?.bubbleText?.(message), message?.text || '')
+  if (!text) return null
+  return safe(() => sdk()?.chat?.attachBubble?.(THREE, target, text, { height: 7.6, scale: 2.2, ...options }))
+}
+
+// --- Emotes ------------------------------------------------------------------------
+// The portal shows the emote button once the game registers the feature; picks come through
+// player.onEvent('play_emote', id). The catalogue (clips) is fetched once from the API.
+let emoteCatalogue = null
+function apiUrl() {
+  return safe(() => sdk()?.environment?.()?.apiUrl, 'https://api.bloxity.io')
+}
+async function loadEmoteCatalogue() {
+  if (emoteCatalogue) return emoteCatalogue
+  try {
+    const res = await fetch(`${apiUrl()}/v1/avatar/emotes`)
+    const json = res.ok ? await res.json() : {}
+    emoteCatalogue = new Map((json.emotes || []).map((e) => [e.id, e]))
+  } catch {
+    emoteCatalogue = new Map()
+  }
+  return emoteCatalogue
+}
+// onPlay(clip) / onStop(); unknown ids are ignored silently.
+export function installEmotes(onPlay, onStop) {
+  const SDK = sdk()
+  if (!SDK) return
+  safe(() => SDK.game.registerFeature('emotes'))
+  loadEmoteCatalogue()
+  unsubscribers.push(
+    safe(() =>
+      SDK.player.onEvent(async (event, data) => {
+        if (event === 'play_emote') {
+          const emote = (await loadEmoteCatalogue()).get(String(data))
+          if (emote?.clip) onPlay?.(emote.clip, emote)
+        } else if (event === 'stop_emote') onStop?.()
+      }),
+    ) || (() => {}),
+  )
+}
+
+// --- Chat setting + generic player events -------------------------------------------
+export function onPlayerEvent(fn) {
+  const off = safe(() => sdk()?.player?.onEvent?.(fn))
+  unsubscribers.push(typeof off === 'function' ? off : () => {})
+}
+
+// --- Social / invites ------------------------------------------------------------------
+export const inviteLink = (roomId) => safe(() => sdk()?.social?.getInviteFriendsLink?.(roomId ? { roomId } : undefined), '')
+export const getFriends = () => safe(() => sdk()?.social?.getFriends?.(), Promise.resolve([]))
+export const inviteFriend = (userId) => safe(() => sdk()?.social?.inviteFriend?.(userId), Promise.resolve(false))
+// Friend-join toasts: playerInRoom for people already there, playerJoined for later arrivals.
+export const playerJoined = (username) => safe(() => sdk()?.game?.playerJoined?.(username))
+export const playerInRoom = (username) => safe(() => sdk()?.game?.playerInRoom?.(username))
+
+// --- Character kit (three.js) ---------------------------------------------------------------------
+// The portal's own outfit renderer: dresses the base rig with the player's whole look in one call.
+// Resolves a handle ({ update, dispose, say, ... }) or null when the kit can't draw this look
+// (kit off, custom character worn, load failure): the caller then uses the manual cosmetics path.
+export async function dressWithKit(THREE, GLTFLoader, root) {
+  const SDK = sdk()
+  try {
+    if (!SDK?.character?.isEnabled?.()) return null
+    const outfitKey = SDK.avatar.getOutfitKey()
+    if (!outfitKey || !SDK.character.canDress(outfitKey)) return null
+    return (await SDK.character.dress({ THREE, GLTFLoader, root, outfitKey, proportions: 'game' })) || null
+  } catch {
+    return null
+  }
+}
+
+// --- Party play (own servers) --------------------------------------------------------------------
+// Boxity parties (up to 6 friends) must land in one room. enable() declares support; getLaunch() says
+// whether this session was launched by a party: { launchId, roomKey, size, members, isStarter, managed }.
+// When !managed, net.js seats everyone sharing roomKey in one room (server filterBy partyKey).
+const PARTY_MAX = 8
+let partyLaunch = null // Promise, started once at boot so connecting never waits for it
+export function prefetchParty() {
+  const SDK = sdk()
+  if (!SDK?.party) return
+  safe(() => SDK.party.enable({ maxPartySize: PARTY_MAX }))
+  partyLaunch = Promise.resolve(safe(() => SDK.party.getLaunch())).catch(() => null)
+}
+// The cached launch, waiting at most `ms` (getLaunch resolves null after ~5 s off the game page).
+export const getPartyLaunch = (ms = 1500) =>
+  partyLaunch ? Promise.race([partyLaunch, new Promise((r) => setTimeout(() => r(null), ms))]) : Promise.resolve(null)
+export const partyJoined = (roomId) => safe(() => sdk()?.party?.joined?.(roomId))
+export const partyFailed = (reason) => safe(() => sdk()?.party?.failed?.(reason))
+
+// --- Platform hub + hub skins screen (only when this game is the platform's hub) -------------------
+// platform.getInfo() is null for every normal game; only the platform's admin-set hub gets an answer.
+export const getPlatformInfo = () => Promise.resolve(safe(() => sdk()?.platform?.getInfo?.())).catch(() => null)
+export const playPlatformGame = (slug) => safe(() => sdk()?.platform?.play?.(slug))
+// Skins screen data: owned/equipped state. Buying uses Boxity's own Gems flow, so the game never offers it.
+export async function getWardrobe() {
+  try {
+    const av = sdk()?.avatar
+    if (!av?.getShopItems) return { signedIn: false, items: [] }
+    const inv = (await av.getInventory?.()) || { signedIn: false }
+    const page = await av.getShopItems({ limit: 100 })
+    return { signedIn: !!inv.signedIn, items: (page?.items || []).filter((i) => i.owned) }
+  } catch {
+    return { signedIn: false, items: [] }
+  }
+}
+export const toggleWardrobeItem = (itemId) => Promise.resolve(safe(() => sdk()?.avatar?.toggleItem?.(itemId))).catch(() => false)
+
+// --- Play with friends ---------------------------------------------------------------------------
+// ?instantMultiplayer=true (CrazyGames): net.js creates a fresh private room for the friends.
+export const wantsInstantMultiplayer = () => {
+  try {
+    return new URLSearchParams(location.search).get('instantMultiplayer') === 'true'
+  } catch {
+    return false
+  }
+}
+export const registerPlayWithFriends = () => safe(() => sdk()?.game?.registerFeature?.('play_with_friends'))
+
+// --- Gameplay analytics ----------------------------------------------------------------
+export const gameplayStart = () => safe(() => sdk()?.game?.gameplayStart?.())
+export const gameplayEnd = () => safe(() => sdk()?.game?.gameplayEnd?.())
+
+// --- Account token for the game server ---------------------------------------------------
+// Sent in the room join options; the server verifies it (never trust a client-sent id).
+export const getAuthToken = () => safe(() => sdk()?.auth?.getToken?.(), null)
+export const getUserId = () => authState.user?._id || null
