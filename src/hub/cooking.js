@@ -910,14 +910,19 @@ export function createCooking(ctx) {
         await wait(2100, tok)
       }
       ui.subtitle('', '')
+      const veteran = !!ctx.hasApron?.() // already wears the apron: an Encore run
       const res = pass
-        ? ['WHITE APRON!', "You're in the top half - you're a Next Chef!", 'green']
+        ? veteran
+          ? ['TOP HALF AGAIN!', 'The judges still love your cooking, chef!', 'green']
+          : ['WHITE APRON!', "You're in the top half - you're a Next Chef!", 'green']
         : closeCall
-          ? ['SO CLOSE!', 'Just under the line - one more try and the apron is yours.', 'orange']
+          ? ['SO CLOSE!', veteran ? 'Just under the line - one more try!' : 'Just under the line - one more try and the apron is yours.', 'orange']
           : ['NOT TODAY', 'The judges say no. Back in line, chef!', 'red']
       ui.banner(res[0], res[1], res[2], 0)
       const payout = srv ? srv.payout : pass ? 100 + Math.round(s * 120) : 15 + Math.round(s * 45) + (closeCall ? 25 : 0)
-      const got = ctx.addCoins(payout)
+      // Replay bonuses (daily first run, win streak) are paid by the hub on top of the payout.
+      const bonus = ctx.auditionBonus ? ctx.auditionBonus(pass, payout) : null
+      const got = ctx.addCoins(payout) + (bonus ? bonus.coins : 0)
       if (pass) {
         ctx.fx.confetti(KITCHEN.ox, 3, K.judgeTable.z + 3.6, 140)
         sfx.fanfare()
@@ -938,7 +943,7 @@ export function createCooking(ctx) {
       let tip = TIPS[weak]
       if (weak === 'cook' && S.cookOutcome === 'raw') tip = ['Cook', `Your ${myst} was raw - take it out in the golden zone.`, 'pan']
       else if (weak === 'cook' && S.cookOutcome === 'burnt') tip = ['Cook', `Your ${myst} burned - take it out in the golden zone, before the red.`, 'pan']
-      ctx.finish({ pass, closeCall, yes, score: s, cats: c, q: { ...qq }, perfects: srv ? srv.perfects : S.perfects, coins: got, res, tip, weak, board: srv ? srv.board : board, rank: srv?.rank, of: srv?.of, passCount: srv?.passCount })
+      ctx.finish({ bonus, pass, closeCall, yes, score: s, cats: c, q: { ...qq }, perfects: srv ? srv.perfects : S.perfects, coins: got, res, tip, weak, board: srv ? srv.board : board, rank: srv?.rank, of: srv?.of, passCount: srv?.passCount })
     } catch (e) {
       if (e !== CANCEL) throw e
     }
