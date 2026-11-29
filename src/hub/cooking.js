@@ -40,7 +40,14 @@ export function createCooking(ctx) {
   const { ui, sfx, fx, stages } = ctx
   const AS = () => 1 + 0.15 * (ctx.assist?.() ?? 0) // comeback assist after fails: wider green zones
   const K = stages.kitchen
-  const own = K.stations[1]
+  let own = K.stations[1]
+  const online = () => !!ctx.net?.online
+  let myIdx = 1
+  let offEvent = null
+  const until = async (cond, tok, ms = 60000) => {
+    const t0 = Date.now()
+    while (!cond() && Date.now() - t0 < ms) await wait(100, tok)
+  }
   const S = {
     active: false,
     phase: 'idle',
@@ -315,6 +322,7 @@ export function createCooking(ctx) {
       const got = ctx.addCoins(pay)
       ctx.xp(4 + Math.round(g * 10))
       ctx.pb(key, g)
+      ctx.net?.send('grade', { step: key, q: g })
       if (g >= 0.9) {
         S.perfects++
         ctx.stat('perfects')
@@ -330,6 +338,7 @@ export function createCooking(ctx) {
   async function serve() {
     const tok = S.tok
     S.timeFrac = clamp(S.cookT / S.cookTotal)
+    ctx.net?.send('serve')
     ui.banner('SERVED!', 'Your dish is ready for the judges.', 'green', 2200)
     sfx.fanfare()
     await wait(2300, tok).catch(() => {})
@@ -362,6 +371,7 @@ export function createCooking(ctx) {
       fx.poof(own.x, 2.2, own.z, { count: 8, color: '#ffffff', size: 1.1 })
       b.textContent = `🧯 EXTINGUISH (${left})`
       if (left <= 0) {
+        ctx.net?.send('fireOut')
         b.remove()
         S.fire = null
         ui.toast('Fire out! Nice work!', 'good')
@@ -381,15 +391,37 @@ export function createCooking(ctx) {
     S.penalty = 0
     S.events = { power: false, fire: false }
     S.q = { chop: 0.2, cook: 0.2, season: 0.2, plate: 0.2 }
-    const m = S.nextMystery || MYSTERY[Math.floor(Math.random() * MYSTERY.length)]
+    if (online()) {
+      try {
+        await until(() => ctx.net.mystery() && ctx.net.mine(), tok)
+      } catch (e) {
+        if (e === CANCEL) return
+        throw e
+      }
+      myIdx = Math.max(0, ctx.net.mine().station)
+      own = K.stations[myIdx]
+      offEvent?.()
+      offEvent = ctx.net.on('event', (ev) => {
+        if (!S.active || S.phase !== 'cook') return
+        if (ev.kind === 'power') powerCut()
+        else if (ev.kind === 'fire') greaseFire()
+      })
+    } else {
+      myIdx = 1
+      own = K.stations[1]
+    }
+    const m = online() ? ctx.net.mystery() : S.nextMystery || MYSTERY[Math.floor(Math.random() * MYSTERY.length)]
     S.nextMystery = null
     S.perfects = 0
     S.mystery = m
     S.basket.push({ name: m, icon: iconOf(m), star: true })
     // other contestants at their stations + the judges
+    const realStations = new Set(online() ? [myIdx, ...ctx.net.others().map((o) => o.station)] : [myIdx])
+    const npcNames = online() ? ctx.net.npcNames() : []
+    let npcK = 0
     K.stations.forEach((st, i) => {
-      if (i === 1) return
-      const n = ctx.crowd.spawn({ name: ctx.crowd.nextName(), x: st.x, z: st.z + 1.9, yaw: Math.PI })
+      if (realStations.has(i)) return
+      const n = ctx.crowd.spawn({ name: online() ? npcNames[npcK++] || ctx.crowd.nextName() : ctx.crowd.nextName(), x: st.x, z: st.z + 1.9, yaw: Math.PI })
       n.faceYaw = Math.PI
       others.push(n)
     })
@@ -399,14 +431,15 @@ export function createCooking(ctx) {
       n.group.scale.setScalar(1.08)
       judgeNpcs.push(n)
     })
-    ownMarker = ctx.marker('YOUR STATION 2', own.x, 4.6, own.z)
+    ownMarker = ctx.marker('YOUR STATION ' + (myIdx + 1), own.x, 4.6, own.z)
     try {
       S.phase = 'reveal'
       drawBasket()
       ui.banner('MYSTERY INGREDIENT: ' + m.toUpperCase(), "You MUST cook with it - it's already in your basket!", 'orange', 4200)
       sfx.fanfare()
       ctx.onReveal?.(m)
-      await wait(4400, tok)
+      if (online()) await until(() => ['pantry', 'cook'].includes(ctx.net.phase()), tok)
+      else await wait(4400, tok)
       S.phase = 'pantry'
       S.t = PANTRY_T
       ui.stage(true, 'PANTRY DASH', fmt(PANTRY_T), 'Grab up to 5 ingredients!')
@@ -420,7 +453,7 @@ export function createCooking(ctx) {
   function startCook() {
     closeMg()
     S.phase = 'cook'
-    S.cookTotal = COOK_T + 10 * (ctx.assist?.() ?? 0)
+    S.cookTotal = (COOK_T + 10 * (ctx.assist?.() ?? 0)) * (online() ? ctx.net.scale() : 1)
     S.cookT = S.cookTotal
     S.step = 0
     ui.stage(true, 'COOK!', fmt(S.cookT), STEP_HINT[0])
@@ -431,6 +464,7 @@ export function createCooking(ctx) {
 
   async function handsUp() {
     const tok = S.tok
+    ctx.net?.send('serve')
     S.phase = 'handsup'
     closeMg()
     ui.dark(0)
@@ -460,7 +494,15 @@ export function createCooking(ctx) {
 
   function skipWait() {
     if (S.phase !== 'wait') return false
+    if (S.waitDone) return true
     if (!ctx.owned('skip') && !ctx.spend(150)) return true
+    if (online()) {
+      // Buyer only: this player is done waiting; judging starts once every real player is.
+      S.waitDone = true
+      ctx.net.send('waitReady')
+      ui.toast("You're ready for judging! Waiting for the other chefs", 'good')
+      return true
+    }
     S.waitT = 0
     return true
   }
@@ -488,14 +530,17 @@ export function createCooking(ctx) {
         ctx.lockPlayer()
       })
       ui.banner('JUDGING', 'Present your dish!', 'blue', 2200)
-      const c = cats()
+      let srv = null
+      if (online()) srv = await ctx.net.waitResults()
+      if (tok !== S.tok) return
+      const c = srv ? srv.cats : cats()
       const s = c.total
       S.score = s
       S.basket.forEach((b, i) => ctx.floater(b.icon, KITCHEN.ox - 1.2 + i * 0.5, 3.2, K.judgeTable.z + 1.2, 0.9, 3))
       await wait(2400, tok)
       // Top-half rule: real players rank above NPC contestants, and must clear the minimum score.
-      const pass = s >= PASS_MIN
-      const closeCall = !pass && s >= PASS_MIN - 0.08
+      const pass = srv ? srv.pass : s >= PASS_MIN
+      const closeCall = srv ? srv.closeCall : !pass && s >= PASS_MIN - 0.08
       const focus = [c.mystery, c.technique, c.presentation]
       const oks = focus.map((f) => f + rnd(-0.08, 0.08) >= 0.5)
       const fixOrder = [0, 1, 2].sort((a, b) => (pass ? focus[b] - focus[a] : focus[a] - focus[b]))
@@ -530,7 +575,7 @@ export function createCooking(ctx) {
           ? ['SO CLOSE!', 'Just under the line - one more try and the apron is yours.', 'orange']
           : ['NOT TODAY', 'The judges say no. Back in line, chef!', 'red']
       ui.banner(res[0], res[1], res[2], 0)
-      const payout = pass ? 100 + Math.round(s * 120) : 15 + Math.round(s * 45) + (closeCall ? 25 : 0)
+      const payout = srv ? srv.payout : pass ? 100 + Math.round(s * 120) : 15 + Math.round(s * 45) + (closeCall ? 25 : 0)
       const got = ctx.addCoins(payout)
       if (pass) {
         ctx.fx.confetti(KITCHEN.ox, 3, K.judgeTable.z + 3.6, 140)
@@ -545,10 +590,11 @@ export function createCooking(ctx) {
       S.phase = 'done'
       // weakest step -> the judge tip + the "Practise this" shortcut
       const keys = ['chop', 'cook', 'season', 'plate']
-      const weak = keys.slice().sort((a, b) => S.q[a] - S.q[b])[0]
+      const qq = srv ? srv.q : S.q
+      const weak = keys.slice().sort((a, b) => qq[a] - qq[b])[0]
       const board = [{ name: 'You', score: s, you: true }]
       others.forEach((n) => board.push({ name: n.name || 'Chef', score: clamp(s - rnd(0.03, 0.28), 0.05), npc: true }))
-      ctx.finish({ pass, closeCall, yes, score: s, cats: c, q: { ...S.q }, perfects: S.perfects, coins: got, res, tip: TIPS[weak], weak, board })
+      ctx.finish({ pass, closeCall, yes, score: s, cats: c, q: { ...qq }, perfects: srv ? srv.perfects : S.perfects, coins: got, res, tip: TIPS[weak], weak, board: srv ? srv.board : board, rank: srv?.rank, of: srv?.of, passCount: srv?.passCount })
     } catch (e) {
       if (e !== CANCEL) throw e
     }
@@ -584,6 +630,9 @@ export function createCooking(ctx) {
   function stop() {
     S.tok++
     S.practice = null
+    S.waitDone = false
+    offEvent?.()
+    offEvent = null
     S.active = false
     S.phase = 'idle'
     closeMg()
@@ -608,21 +657,32 @@ export function createCooking(ctx) {
     const p = ctx.playerPos()
     ownMarker?.update(t)
     if (S.phase === 'pantry') {
-      S.t -= dt
-      ui.stage(true, 'PANTRY DASH', fmt(S.t))
-      if (S.t <= 0 || (S.basket.length >= 6 && !S.mg)) {
-        if (S.basket.length >= 6 && S.t > 1.5) S.t = 1.2
-        else {
+      if (online()) {
+        S.t = ctx.net.remaining()
+        ui.stage(true, 'PANTRY DASH', fmt(S.t))
+        if (ctx.net.phase() === 'cook') {
           autoFill()
           startCook()
         }
+      } else {
+        S.t -= dt
+        ui.stage(true, 'PANTRY DASH', fmt(S.t))
+        if (S.t <= 0 || (S.basket.length >= 6 && !S.mg)) {
+          if (S.basket.length >= 6 && S.t > 1.5) S.t = 1.2
+          else {
+            autoFill()
+            startCook()
+          }
+        }
       }
     } else if (S.phase === 'cook') {
-      S.cookT -= dt
+      if (online()) S.cookT = S.cookTotal - ctx.net.sinceStart()
+      else S.cookT -= dt
       ui.stage(true, 'COOK!', fmt(S.cookT))
       const el = S.cookTotal - S.cookT
-      if (!S.events.power && el > 45 && S.step >= 1) (S.events.power = true), powerCut()
-      if (!S.events.fire && el > 100 && S.step >= 2) (S.events.fire = true), greaseFire()
+      // Offline the kitchen events run on a local clock; online the server sends them to everyone at once.
+      if (!online() && !S.events.power && el > 45 && S.step >= 1) (S.events.power = true), powerCut()
+      if (!online() && !S.events.fire && el > 100 && S.step >= 2) (S.events.fire = true), greaseFire()
       if (S.fire) {
         S.fire.t -= dt
         for (let i = 0; i < 3; i++) fx.spawn({ x: own.x + rnd(-0.8, 0.8), y: 1.9, z: own.z + rnd(-0.5, 0.5), vx: rnd(-0.3, 0.3), vy: rnd(1.5, 3.5), vz: rnd(-0.3, 0.3), life: rnd(0.5, 1), size: rnd(0.5, 1.1), size2: 0.1, color: ['#ff6a00', '#ffb02e', '#ff3d00'][i % 3], additive: true, alpha: 0.9 })
@@ -638,9 +698,16 @@ export function createCooking(ctx) {
         handsUp()
       }
     } else if (S.phase === 'wait') {
-      S.waitT -= dt
-      ui.$('hold-label').textContent = 'Judging In ' + fmt(S.waitT)
-      if (S.waitT <= 0) judging()
+      if (online()) {
+        const ph = ctx.net.phase()
+        if (ph === 'wait') S.waitT = ctx.net.remaining()
+        ui.$('hold-label').textContent = 'Judging In ' + fmt(S.waitT)
+        if (ph === 'judging' || ph === 'done') judging()
+      } else {
+        S.waitT -= dt
+        ui.$('hold-label').textContent = 'Judging In ' + fmt(S.waitT)
+        if (S.waitT <= 0) judging()
+      }
     }
     void p
   }
