@@ -84,6 +84,22 @@ export class Npc {
     sys.scene.add(this.group)
   }
 
+  // Swaps the procedural chef for another rig (a remote player's Bloxity skin + accessories). `kit` is
+  // the Bloxity character-kit handle for that rig (disposed with the NPC).
+  setBody(avatar, kit = null) {
+    if (this.dead) {
+      kit?.dispose()
+      return
+    }
+    this.tilt.remove(this.avatar)
+    disposeAnimator(this.animator)
+    this.kit?.dispose()
+    this.avatar = avatar
+    this.kit = kit
+    this.tilt.add(avatar)
+    this.animator = makeAnimator(avatar)
+  }
+
   get x() {
     return this.group.position.x
   }
@@ -198,6 +214,8 @@ export class Npc {
   }
 
   dispose() {
+    this.dead = true
+    this.kit?.dispose()
     this.sys.scene.remove(this.group)
     disposeAnimator(this.animator)
   }

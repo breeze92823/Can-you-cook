@@ -14,7 +14,6 @@ const html = /* html */ `
   <button class="tile" id="t-chaos"><span class="ico">🔥</span><span class="lbl o rainbow">Start Chaos</span><span class="price o" id="p-chaos"><i class="coin"></i><b>450</b></span></button>
 
   <div id="col-r">
-    <button class="tile" id="t-kill"><span class="ico">😈</span><span class="lbl o">Kill All</span></button>
     <button class="tile" id="t-scare"><span class="ico">💀</span><span class="lbl o" style="color:#7dff6a">Scare All</span></button>
     <button class="tile" id="t-emoji"><span class="ico">😀</span><span class="lbl o" style="color:#ffd23a">Emoji</span></button>
     <button class="tile" id="t-shuffle"><span class="ico">🔀</span><span class="lbl o">Shuffle Line</span></button>
@@ -37,7 +36,7 @@ const html = /* html */ `
     <button id="b-leave">Leave Line</button>
   </div>
 
-  <div id="prompt"><div class="key">E</div><div class="plate"><span class="pa" id="pr-a">Tap to</span><div class="pb o"><span id="pr-act">Kill 💀</span><span class="pn" id="pr-name"></span></div></div></div>
+  <div id="prompt"><div class="key">E</div><div class="plate"><span class="pa" id="pr-a">Tap to</span><div class="pb o"><span id="pr-act">Player ⚙</span><span class="pn" id="pr-name"></span></div></div></div>
   <div id="toasts"></div>
   <div id="speech"><div class="line" id="sp-line"></div><div class="opts" id="sp-opts"></div></div>
   <div id="rate"><span class="thumb">👍</span><div class="rt"><b class="o">ENJOYING THE GAME?</b><span>Hit the Like button on the game page - it really helps!</span></div><button class="ok o" id="rate-ok">OK!</button><button class="x" id="rate-x">✕</button></div>
@@ -107,7 +106,7 @@ export function createUI() {
       sp.querySelector('b').textContent = price
     }
   }
-  ui.setPrompt = (show, name, action = 'Kill 💀', hint = 'Press E') => {
+  ui.setPrompt = (show, name, action = 'Player ⚙', hint = 'Press E') => {
     $('prompt').classList.toggle('show', show)
     if (show) {
       $('pr-act').textContent = action

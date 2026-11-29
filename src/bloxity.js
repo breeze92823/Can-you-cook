@@ -547,11 +547,18 @@ export const playerInRoom = (username) => safe(() => sdk()?.game?.playerInRoom?.
 // The portal's own outfit renderer: dresses the base rig with the player's whole look in one call.
 // Resolves a handle ({ update, dispose, say, ... }) or null when the kit can't draw this look
 // (kit off, custom character worn, load failure): the caller then uses the manual cosmetics path.
-export async function dressWithKit(THREE, GLTFLoader, root) {
+// The local player's outfit key (also what is relayed to the others), '' when unavailable.
+export const outfitKey = () => {
+  const k = safe(() => sdk()?.avatar?.getOutfitKey?.(), '')
+  return typeof k === 'string' ? k : ''
+}
+
+// `key` dresses another player's rig with the key relayed from the server (default: the local look).
+export async function dressWithKit(THREE, GLTFLoader, root, key) {
   const SDK = sdk()
   try {
     if (!SDK?.character?.isEnabled?.()) return null
-    const outfitKey = SDK.avatar.getOutfitKey()
+    const outfitKey = key || SDK.avatar.getOutfitKey()
     if (!outfitKey || !SDK.character.canDress(outfitKey)) return null
     return (await SDK.character.dress({ THREE, GLTFLoader, root, outfitKey, proportions: 'game' })) || null
   } catch {
