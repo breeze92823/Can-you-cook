@@ -1,4 +1,5 @@
 import './hud.css'
+import './extras.css'
 import { sfx } from './audio.js'
 import { setLockBlocked } from '../input.js'
 
@@ -9,6 +10,8 @@ const html = /* html */ `
   <button class="tile sq" id="t-shop"><span class="ico">🏪</span><span class="lbl o">Shop</span></button>
   <button class="tile sq" id="t-rewards"><span class="ico">🎁</span><span class="bang">!</span><span class="lbl o">Rewards</span></button>
   <button class="tile sq" id="t-awards"><span class="ico">🏆</span><span class="lbl o">Awards</span></button>
+  <button class="tile sq" id="t-quests"><span class="ico">📜</span><span class="bang hide">!</span><span class="lbl o">Quests</span></button>
+  <button class="tile sq" id="t-recipes"><span class="ico">📖</span><span class="lbl o">Recipes</span></button>
 
   <button class="tile" id="t-judge"><span class="ico">🧑‍⚖️</span><span class="lbl o rainbow">Be a Judge</span><span class="price o" id="p-judge"><i class="coin"></i><b>350</b></span></button>
   <button class="tile" id="t-chaos"><span class="ico">🔥</span><span class="lbl o rainbow">Start Chaos</span><span class="price o" id="p-chaos"><i class="coin"></i><b>450</b></span></button>
@@ -27,7 +30,7 @@ const html = /* html */ `
   </div>
 
   <div id="coins"><i class="coin"></i><span class="cn o" id="coin-n">0</span></div>
-  <div id="xp"><span class="lv o" id="xp-lv">Chef Lv 1</span><div class="bar"><i id="xp-bar"></i></div></div>
+  <div id="xp"><span class="lv o" id="xp-lv">Chef Lv 1</span><div class="bar"><i id="xp-bar"></i></div><span class="ttl o" id="xp-title"></span></div>
   <div id="vote"><div class="vt o">Guess the mystery ingredient!</div><div class="vo" id="vote-opts"></div><div class="vs">A right guess pays a bonus at the reveal</div></div>
 
   <div id="lineui">
@@ -49,6 +52,10 @@ const html = /* html */ `
   <div id="basket"></div>
   <div id="actbtns"><button class="btn o" id="b-throw" style="background:linear-gradient(#ff7a7a,#e0343a)">🍅 THROW (T)</button><button class="btn o" id="b-cheer" style="background:linear-gradient(#5aa6ff,#2b64d6)">🎉 CHEER (G)</button></div>
   <div id="mg"></div>
+  <div id="pops"></div>
+  <div id="count" class="o"></div>
+  <div id="side"></div>
+  <div id="lvup" class="o"><div class="a" id="lvup-a"></div><div class="b" id="lvup-b"></div></div>
   <div id="dark"></div>
   <div id="subtitle"><div class="who o" id="sub-who"></div><div class="txt o" id="sub-txt"></div></div>
   <div id="chaosv"></div>
@@ -244,6 +251,44 @@ export function createUI() {
     m.innerHTML = '<div class="mgp"><div class="mgt o">' + title + '</div>' + html + '</div>'
     m.classList.add('show')
     return m
+  }
+  // Big centre pop text for grade feedback (PERFECT! x3 / GOOD / MISS / YES!).
+  ui.pop = (text, kind = '') => {
+    const el = document.createElement('div')
+    el.className = 'pop o ' + kind
+    el.textContent = text
+    $('pops').appendChild(el)
+    while ($('pops').children.length > 2) $('pops').firstChild.remove()
+    setTimeout(() => el.remove(), 900)
+  }
+  // Final-seconds countdown in the middle of the screen.
+  ui.count = (n) => {
+    const c = $('count')
+    c.textContent = n
+    c.classList.remove('go')
+    void c.offsetWidth
+    c.classList.add('go')
+  }
+  ui.splash = (top, sub) => {
+    $('lvup-a').textContent = top
+    $('lvup-b').textContent = sub || ''
+    const el = $('lvup')
+    el.classList.remove('go')
+    void el.offsetWidth
+    el.classList.add('go')
+  }
+  ui.urgent = (on) => $('stagebar').classList.toggle('urgent', !!on)
+  ui.setTitle = (t, color) => {
+    $('xp-title').textContent = t || ''
+    $('xp-title').style.color = color || ''
+  }
+  ui.setQuestBang = (on) => $('t-quests').querySelector('.bang').classList.toggle('hide', !on)
+  // A small side card (holding room / balcony games) that does not block the 3D view.
+  ui.side = (html) => {
+    const el = $('side')
+    el.classList.toggle('show', !!html)
+    el.innerHTML = html || ''
+    return el
   }
   ui.setXp = (level, frac) => {
     $('xp-lv').textContent = 'Chef Lv ' + level

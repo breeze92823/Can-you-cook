@@ -43,6 +43,7 @@ export const FOUNTAIN = { x: 12, z: 8, r: 5.4 }
 // Free-play stalls by the line (players may leave the carpet while their place is held).
 export const PRACTICE_SPOT = { x: -16, z: -25 } // Practice Kitchen: any minigame, no penalty
 export const CHALLENGE_SPOT = { x: 16, z: -26 } // Mini Challenges + their leaderboard
+export const MARKET_SPOT = { x: -16, z: -12 } // Night Market: daily deals, ingredient of the day, recipe rumours
 export const slotPos = (i) => ({ x: QUEUE.x, z: QUEUE.z0 + i * QUEUE.gap })
 
 export const OBSTACLES = [] // circles (x, z, r) the wandering crowd steers around
@@ -683,11 +684,14 @@ export function buildPlaza(scene, fx) {
     ob(spot.x, spot.z, 2.6)
     return g
   }
-  const prac = stall(PRACTICE_SPOT, 'PRACTICE KITCHEN', '#1f8a4c', '#ffffff')
+  const prac = stall(PRACTICE_SPOT, 'CHEF ACADEMY', '#1f8a4c', '#ffffff')
   put(prac, new CylinderGeometry(0.45, 0.4, 0.25, 16), std('#2a2a2e', { metalness: 0.6, roughness: 0.4 }), -1.4, 1.35, 0) // pan
   put(prac, new BoxGeometry(1.2, 0.08, 0.7), std('#c98a4a'), 0.2, 1.26, 0) // board
   put(prac, new CylinderGeometry(0.12, 0.12, 0.35, 10), std('#ffffff'), 1.6, 1.4, 0.1) // salt
   put(prac, new CylinderGeometry(0.4, 0.4, 0.04, 20), std('#ffffff'), 1.0, 1.24, -0.2) // plate
+  const market = stall(MARKET_SPOT, 'NIGHT MARKET', '#2a1650', '#ffb0f0')
+  for (const [x, c] of [[-1.6, '#ff5a5a'], [-0.5, '#ffd23a'], [0.6, '#4cd964'], [1.7, '#5aa6ff']]) put(market, new BoxGeometry(0.8, 0.5, 0.6), std(c), x, 1.47, 0) // produce crates
+  for (const x of [-2.2, -1.1, 0, 1.1, 2.2]) put(market, new SphereGeometry(0.16, 10, 8), neon('#ffd88a'), x, 3.45, 0.6, false) // string lights
   const chal = stall(CHALLENGE_SPOT, 'MINI CHALLENGES', '#6a2bd6', '#ffe27a')
   // the leaderboard behind the counter (redrawn by setBoards)
   const bc = document.createElement('canvas')

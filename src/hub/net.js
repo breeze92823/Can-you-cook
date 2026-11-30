@@ -35,7 +35,7 @@ export async function verifyRewardOnServer(token, timeoutMs = 9000) {
 export function createNet() {
   let room = null
   let offset = 0 // server clock - local clock, ms (from every `phase` message)
-  const last = { mystery: '', scale: 1 }
+  const last = { mystery: '', scale: 1, twist: '' }
   const handlers = {}
   let results = null
   let resultWaiters = []
@@ -102,9 +102,11 @@ export function createNet() {
       room = joined
       results = null
       last.mystery = ''
+      last.twist = ''
       room.onMessage('phase', (m) => {
         offset = m.now - Date.now()
         if (m.mystery) last.mystery = m.mystery
+        if (typeof m.twist === 'string') last.twist = m.twist
         if (m.scale) last.scale = m.scale
         fire('phase', m)
       })
@@ -131,6 +133,8 @@ export function createNet() {
     remaining: () => (room ? Math.max(0, (room.state.endsAt - api.now()) / 1000) : 0),
     sinceStart: () => (room ? Math.max(0, (api.now() - room.state.startedAt) / 1000) : 0),
     mystery: () => last.mystery,
+    // Judge's Twist for this run: a pantry category the dish should include ("" = none).
+    twist: () => last.twist,
     // Time scale of the server's clocks (1 in production; shrunk in tests / demos).
     scale: () => last.scale,
     npcNames: () => (room?.state?.npcNames || '').split(',').filter(Boolean),

@@ -1,5 +1,6 @@
 import {
   BoxGeometry,
+  PointLight,
   CanvasTexture,
   CircleGeometry,
   ConeGeometry,
@@ -22,10 +23,11 @@ import { inputState, onKey } from '../input.js'
 import { getYaw, setView, syncYawToPlayer } from '../camera.js'
 import { player, resetPlayer } from '../player.js'
 import { label } from '../propkit.js'
-import { initAudio, installAudioUnlock, isMuted, setFountainDistance, setMood, setMuted, sfx } from './audio.js'
+import { getMood, initAudio, installAudioUnlock, isMuted, setFountainDistance, setMood, setMuted, sfx } from './audio.js'
+import { LESSONS, LESSON_LEVELS, LOGIN_DAYS, MAX_TIER, QUESTS, QUEST_ALL_BONUS, QUIZ, RECIPES, SENSEI_TIPS, SHOP, SLOTS, STAR_REWARD, TIERS, CRATES, iconOf, ingredientOfDay, levelGift, questsFor, starsFor, themeOfWeek, titleFor } from './content.js'
 import { addApron, addHat, removeApron } from './accessories.js'
 import { createCrowd } from './npcs.js'
-import { CHALLENGE_SPOT, FOUNTAIN, PLAZA, PRACTICE_SPOT, QUEUE, buildPlaza, slotPos } from './plaza.js'
+import { CHALLENGE_SPOT, FOUNTAIN, MARKET_SPOT, PLAZA, PRACTICE_SPOT, QUEUE, buildPlaza, slotPos } from './plaza.js'
 import { createParticles } from './particles.js'
 import { createUI } from './ui.js'
 import { CORR, HOLD, KITCHEN, buildStages } from './stages.js'
@@ -48,14 +50,6 @@ const rnd = (a, b) => a + Math.random() * (b - a)
 const pick = (a) => a[Math.floor(Math.random() * a.length)]
 const CANCEL = new Error('cancel')
 
-const SHOP = [
-  { id: 'hat_chef', name: 'Chef Hat', icon: '👨‍🍳', price: 150, desc: 'A crisp white toque.', hat: 'chef' },
-  { id: 'hat_beanie', name: 'Red Beanie', icon: '🧢', price: 120, desc: 'Cosy and stylish.', hat: 'beanie' },
-  { id: 'hat_top', name: 'Top Hat', icon: '🎩', price: 220, desc: 'Very fancy chefs only.', hat: 'tophat' },
-  { id: 'hat_gold', name: 'Golden Toque', icon: '👑', price: 600, desc: 'The shiniest hat in town.', hat: 'golden' },
-  { id: 'skip', name: 'Line Skipper', icon: '⏩', price: 400, desc: 'Skip Line is free forever.' },
-  { id: 'x2', name: '2x Wins', icon: '💰', price: 500, desc: 'Double every Win you earn.' },
-]
 const PLAYTIME = [
   { t: 30, c: 20 },
   { t: 90, c: 40 },
@@ -75,6 +69,14 @@ const AWARDS = [
   { id: 'burned', name: 'Burned It But Kept Going', icon: '\u{1F525}', desc: 'Serve a dish you burned', stat: 'burnedOn', goal: 1, reward: 40 },
   { id: 'stir10', name: 'Perfect Stir x10', icon: '\u{1F963}', desc: 'Get 10 Perfect stirs', stat: 'perfectStir', goal: 10, reward: 80 },
   { id: 'practice', name: 'Practice Makes Perfect', icon: '\u{1F373}', desc: 'Finish 5 practice rounds', stat: 'practice', goal: 5, reward: 50 },
+  { id: 'recipe1', name: 'Recipe Hunter', icon: '\u{1F4D6}', desc: 'Discover your first recipe', stat: 'recipesFound', goal: 1, reward: 60 },
+  { id: 'recipe10', name: 'Cookbook Author', icon: '\u{1F4DA}', desc: 'Discover 10 recipes', stat: 'recipesFound', goal: 10, reward: 300 },
+  { id: 'bronze', name: 'Bronze Chef', icon: '\u{1F949}', desc: 'Win the Bronze Apron', stat: 'tierBronze', goal: 1, reward: 100 },
+  { id: 'gold', name: 'Golden Touch', icon: '\u{1F947}', desc: 'Win the Gold Apron', stat: 'tierGold', goal: 1, reward: 250 },
+  { id: 'black', name: 'Black Apron Legend', icon: '\u{1F5A4}', desc: 'Win the Black Apron', stat: 'tierBlack', goal: 1, reward: 500 },
+  { id: 'combo5', name: 'On Fire', icon: '\u{1F525}', desc: 'Hit a x5 Perfect combo', stat: 'combo5', goal: 1, reward: 80 },
+  { id: 'stars15', name: 'Academy Graduate', icon: '\u{1F393}', desc: 'Earn 15 academy stars', stat: 'lessonStars', goal: 15, reward: 200 },
+  { id: 'quests', name: 'Busy Chef', icon: '\u{1F4DC}', desc: 'Finish 10 daily quests', stat: 'questsDone', goal: 10, reward: 150 },
 ]
 const PRACTICE_LIST = [
   ['chop', 'Chop', '\u{1F52A}'],
@@ -87,12 +89,12 @@ const PRACTICE_CAP = 60 // Wins per day from practice
 const STREAK_STEP = 0.1 // each top-half finish in a row after the first adds +10% of the audition payout...
 const STREAK_MAX = 0.5 // ...capped at +50%
 
-export async function createHub({ scene, camera, renderer, getAvatar }) {
+export async function createHub({ scene, camera, renderer, getAvatar, playEmote, stopEmote }) {
   // --- save ----------------------------------------------------------------------------
   // Progress lives ONLY on the game server (backend PlazaRoom `saveProgress`, Mongo `chefs`): nothing
   // is kept in the browser. A signed-in player's save arrives with `progress` once the plaza room
   // answers; a guest (or an offline session) keeps a fresh save for this page only.
-  const fresh = () => ({ coins: 0, owned: {}, hat: null, daily: 0, stats: {}, awards: {}, contestant: 789, xp: 0, level: 1, apron: false, failStreak: 0, winStreak: 0, bestStreak: 0, firstRun: '', pb: {}, prac: { d: '', earned: 0 }, chal: {} })
+  const fresh = () => ({ coins: 0, owned: {}, hat: null, daily: 0, stats: {}, awards: {}, contestant: 789, xp: 0, level: 1, apron: false, failStreak: 0, winStreak: 0, bestStreak: 0, firstRun: '', pb: {}, prac: { d: '', earned: 0 }, chal: {}, tier: -1, recipes: {}, equip: {}, quests: { d: '', base: {}, claimed: {} }, login: { last: '', n: 0 }, lessons: {} })
   let save = fresh()
   try {
     localStorage.removeItem(SAVE_KEY) // an old browser save from earlier builds: never read, never written
@@ -122,6 +124,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   }
   window.addEventListener('pagehide', () => saveTimer && pushSave())
   const stat = (k, n = 1) => {
+    rollQuests()
     save.stats[k] = (save.stats[k] || 0) + n
     for (const a of AWARDS) {
       if (!save.awards[a.id] && (save.stats[a.stat] || 0) >= a.goal) {
@@ -131,7 +134,34 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
         sfx.fanfare()
       }
     }
+    refreshQuestBang()
     persist()
+  }
+  // --- daily quests: progress = stats gained since the day's quests were rolled ------------------------
+  function rollQuests() {
+    const today = new Date().toDateString()
+    if (save.quests?.d === today) return
+    const base = {}
+    for (const q of questsFor()) base[q.stat] = save.stats[q.stat] || 0
+    save.quests = { d: today, base, claimed: {} }
+  }
+  const questProg = (q) => Math.min(q.goal, (save.stats[q.stat] || 0) - (save.quests.base?.[q.stat] ?? save.stats[q.stat] ?? 0))
+  const questReady = () => questsFor().some((q) => !save.quests.claimed?.[q.id] && questProg(q) >= q.goal)
+  function refreshQuestBang() {
+    if (save.quests?.d === new Date().toDateString()) ui.setQuestBang(questReady())
+  }
+  // --- apron ladder ----------------------------------------------------------------------------------
+  const heldTier = () => (typeof save.tier === 'number' ? save.tier : save.apron ? 0 : -1)
+  const nextTier = () => Math.min(MAX_TIER, heldTier() + 1)
+  const apronColor = (t) => (t >= 0 ? TIERS[Math.min(MAX_TIER, t)].color : null)
+  function refreshTitle() {
+    const t = titleFor(save.level, heldTier())
+    const tier = heldTier()
+    ui.setTitle(`${t.name}${tier >= 0 ? ' · ' + TIERS[tier].short + ' APRON' : ''}`, tier >= 3 ? '#ffd23a' : '')
+  }
+  const equipped = (slot) => {
+    const id = save.equip?.[slot]
+    return id && save.owned[id] ? SHOP.find((x) => x.id === id) || null : null
   }
 
   // --- systems -------------------------------------------------------------------------------
@@ -164,6 +194,13 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
 
   // --- the shared plaza room: save channel + shared line + other players --------------------------
   function applySave() {
+    if (save.apron && !(save.tier >= 0)) save.tier = 0 // saves from before the apron ladder
+    if (save.tier >= 0) save.apron = true
+    save.equip ||= {}
+    if (save.hat && !save.equip.hat) save.equip.hat = save.hat
+    rollQuests()
+    refreshTitle()
+    refreshQuestBang()
     ui.setCoins(save.coins, true)
     ui.setXp(save.level, save.xp / xpNeed(save.level))
     updatePrices()
@@ -186,9 +223,9 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     saveState = 'page' // the save could not be read: never overwrite it
     ui.toast('Could not load your save - progress this session will not be saved', 'bad')
   })
-  const sendLook = () => lobby.send('look', { hat: save.hat || '', apron: !!save.apron, outfit: bloxity.outfitKey() })
+  const sendLook = () => lobby.send('look', { hat: save.hat || '', apron: !!save.apron, tier: heldTier(), outfit: bloxity.outfitKey() })
   bloxity.onAvatarChanged(sendLook) // a customizer edit: the others redraw this player's new skin
-  const lobbyOpts = () => ({ name: (save.chefName ||= (bloxity.getUserId() && bloxity.displayName()) || 'Chef_' + Math.floor(1000 + Math.random() * 9000)), hat: save.hat || '', apron: !!save.apron, outfit: bloxity.outfitKey() })
+  const lobbyOpts = () => ({ name: (save.chefName ||= (bloxity.getUserId() && bloxity.displayName()) || 'Chef_' + Math.floor(1000 + Math.random() * 9000)), hat: save.hat || '', apron: !!save.apron, tier: heldTier(), outfit: bloxity.outfitKey() })
   lobby.connect(lobbyOpts).then((ok) => {
     if (!ok && saveState === 'waiting') saveState = 'page'
   })
@@ -209,8 +246,24 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     while (save.xp >= xpNeed(save.level)) {
       save.xp -= xpNeed(save.level)
       save.level++
-      ui.toast(`⭐ Chef level ${save.level}!`, 'good')
-      sfx.fanfare()
+      const gift = levelGift(save.level)
+      let what = ''
+      if (gift.item && !save.owned[gift.item]) {
+        save.owned[gift.item] = true
+        const it = SHOP.find((x) => x.id === gift.item)
+        what = `Unlocked: ${it.icon} ${it.name}!`
+      } else {
+        const v = addCoins(gift.coins || 50)
+        what = `+${v} Wins`
+      }
+      const before = titleFor(save.level - 1, heldTier()).id
+      const tt = titleFor(save.level, heldTier())
+      if (tt.id !== before) what += ` · New title: ${tt.name}!`
+      ui.splash(`LEVEL ${save.level}!`, what)
+      ui.toast(`⭐ Chef level ${save.level}! ${what}`, 'good')
+      sfx.levelUp()
+      fx.confetti(player.renderPosition.x, 2.5, player.renderPosition.z, 50)
+      refreshTitle()
     }
     persist()
     ui.setXp(save.level, save.xp / xpNeed(save.level))
@@ -716,6 +769,30 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     finish: (r) => endCooking(r),
     auditionBonus,
     hasApron: () => !!save.apron,
+    hasTier: (t) => heldTier() >= t,
+    tier: () => nextTier(),
+    equip: equipped,
+    sprite: (e, size = 0.4) => {
+      const s = new Sprite(new SpriteMaterial({ map: emojiTexture(e), transparent: true, depthWrite: false }))
+      s.scale.setScalar(size)
+      return s
+    },
+    shake: (a) => (shakeAmt = Math.max(shakeAmt, a)),
+    act: (kind) => playAct(kind),
+    focusJudge: (n) => {
+      cam.judge = n || null
+      cam.mode = n ? 'judge' : null
+      if (!n) setView(0, 0.2, 6.5)
+    },
+    snapshot: () => {
+      try {
+        renderer.render(scene, camera)
+        return renderer.domElement.toDataURL('image/jpeg', 0.72)
+      } catch {
+        return null
+      }
+    },
+    closeSide: () => closeSideGame(),
     assist: () => Math.min(3, save.failStreak || 0),
     xp: addXp,
     pb: recordPb,
@@ -736,7 +813,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   async function connectLobby(tok) {
     const name = (save.chefName ||= 'Chef_' + Math.floor(1000 + Math.random() * 9000))
     persist()
-    const ok = await net.connect({ name, assist: Math.min(3, save.failStreak || 0), look: bloxity.outfitKey() }, bloxity.canResolveServer() ? 70000 : 2500)
+    const ok = await net.connect({ name, assist: Math.min(3, save.failStreak || 0), tier: nextTier(), look: bloxity.outfitKey() }, bloxity.canResolveServer() ? 70000 : 2500)
     if (tok !== regToken || mode !== 'holding') {
       net.leave()
       return
@@ -827,7 +904,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       n.setBody(root, kit)
       const c = n.cosmetics
       if (c?.hat) addHat(n.avatar, c.hat, '#e63946')
-      if (c?.apron) addApron(n.avatar)
+      if (c?.apron) addApron(n.avatar, c.apronColor || '#ffffff')
     } catch {
       // Keep the default chef figure.
     }
@@ -860,7 +937,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
         if (o.away) continue
         seen.add(o.id)
         let n = plazaRemotes.get(o.id)
-        const look = o.hat + (o.apron ? '+apron' : '') + '|' + (o.outfit || '')
+        const look = o.hat + (o.apron ? '+apron' + (o.tier ?? 0) : '') + '|' + (o.outfit || '')
         if (n && n.look !== look) {
           crowd.remove(n)
           plazaRemotes.delete(o.id)
@@ -871,8 +948,9 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
           n.look = look
           n.plazaId = o.id
           if (HAT_OF(o.hat)) addHat(n.avatar, HAT_OF(o.hat), '#e63946')
-          if (o.apron) addApron(n.avatar)
-          n.cosmetics = { hat: HAT_OF(o.hat), apron: !!o.apron }
+          const ac = apronColor(Math.max(0, o.tier ?? 0)) || '#ffffff'
+          if (o.apron) addApron(n.avatar, ac)
+          n.cosmetics = { hat: HAT_OF(o.hat), apron: !!o.apron, apronColor: ac }
           dressRemote(n, o.outfit)
           n.remote = { x: o.x, y: o.y, z: o.z, yaw: o.yaw, speed: 0 }
           plazaRemotes.set(o.id, n)
@@ -1063,6 +1141,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     { kind: 'stir', name: 'Stir', icon: '\u{1F963}', x: HOLD.ox - 16, z: 0 },
     { kind: 'season', name: 'Season', icon: '\u{1F9C2}', x: HOLD.ox - 16, z: -6 },
     { kind: 'plate', name: 'Plate', icon: '\u{1F37D}', x: HOLD.ox + 16, z: 4 },
+    { kind: 'quiz', name: 'Taste Test', icon: '\u{1F445}', x: HOLD.ox + 16, z: -2, game: true },
+    { kind: 'catch', name: 'Veggie Catch', icon: '\u{1F955}', x: HOLD.ox + 16, z: -8, game: true },
   ]
   {
     const counter = new MeshStandardMaterial({ color: '#f4efe6', roughness: 0.5 })
@@ -1075,7 +1155,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       base.castShadow = base.receiveShadow = true
       const slab = new Mesh(new BoxGeometry(1.75, 0.1, 1.75), top)
       slab.position.y = 1.05
-      const tag = label(`${h.icon} PRACTICE ${h.name.toUpperCase()}`, 0.42, { color: '#ffffff', outline: '#10101a', font: '700 56px Fredoka, "Arial Black", sans-serif', outlineWidth: 12, pad: 12 })
+      const tag = label(h.game ? `${h.icon} ${h.name.toUpperCase()}` : `${h.icon} PRACTICE ${h.name.toUpperCase()}`, 0.42, { color: '#ffffff', outline: '#10101a', font: '700 56px Fredoka, "Arial Black", sans-serif', outlineWidth: 12, pad: 12 })
       tag.position.y = 2.3
       g.add(base, slab, tag)
       scene.add(g)
@@ -1114,7 +1194,9 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       sfx.pop()
       ui.toast(`You guessed ${n}! We'll see at the reveal`)
     })
-    ui.toast('Practice any minigame while you wait!')
+    ui.toast('Practice, play the Taste Test or Veggie Catch while you wait!')
+    setMood('chill')
+    quizLeft = 10
     connectLobby(tok)
   }
 
@@ -1190,6 +1272,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     }
     cam.sweepDur = sweepDur
     mode = 'cutscene'
+    closeSideGame()
     player.locked = true
     ui.vote(false)
     ui.holdShow(false)
@@ -1223,7 +1306,10 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     fx.confetti(KITCHEN.ox, 5, 4, 110)
     sfx.fanfare()
     sfx.confetti()
-    ui.caption('STAGE 1 - Welcome to the kitchen, chef!', 5000)
+    {
+      const th = themeOfWeek()
+      ui.caption(th.id === 'classic' ? 'STAGE 1 - Welcome to the kitchen, chef!' : `STAGE 1 - ${th.name}! Welcome to the kitchen, chef!`, 5000)
+    }
     await sleep(sweepDur * 1000)
     if (tok !== regToken) return
     cam.mode = null
@@ -1238,7 +1324,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   // Called once per finished audition, before endCooking, while save.apron still says whether this was
   // the first pass. Pays the extra itself and returns what the results screen shows.
   function auditionBonus(pass, base) {
-    const encore = pass && !!save.apron
+    const encore = pass && heldTier() >= nextTier()
     const lines = []
     let coins = 0
     const today = new Date().toDateString()
@@ -1271,58 +1357,104 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     player.locked = true
     stat('auditions')
     if (!net.online) {
-      // Online, the server reports these two itself (server-owned scores, no double count).
       bloxity.submitScore('weekly-auditions', 1)
       bloxity.submitScore('best-score', Math.round(r.score * 100))
     }
-    addXp(r.pass ? 80 : 25 + Math.round(r.score * 30))
+    const xpGain = r.pass ? 80 + 20 * (r.tier || 0) : 25 + Math.round(r.score * 30)
     const b = r.bonus || { coins: 0, lines: [], streak: 0, lostStreak: 0, encore: false }
+    const lines = [...b.lines]
+    const tier = TIERS[r.tier || 0]
+    let newTier = false
     if (r.pass) {
-      // The apron, its award (+150, once via save.awards) and the celebration belong to the first pass;
-      // stat('aprons') keeps counting every pass.
-      if (!b.encore) {
+      if (heldTier() < (r.tier || 0)) {
+        newTier = true
+        save.tier = r.tier || 0
         save.apron = true
+        if (save.tier >= 1) {
+          const v = addCoins(tier.reward)
+          lines.push(`${tier.name} +${v}`)
+        }
+        stat(['tierWhite', 'tierBronze', 'tierSilver', 'tierGold', 'tierBlack'][save.tier])
         applyCosmetics(getAvatar())
         sendLook()
+        refreshTitle()
       }
       save.failStreak = 0
       stat('aprons')
       sfx.fanfare()
     } else save.failStreak = (save.failStreak || 0) + 1
+    // Recipe book, ingredient of the day, combo award.
+    let discovered = false
+    if (r.recipe) {
+      stat('recipes')
+      if (!save.recipes[r.recipe.id]) {
+        save.recipes[r.recipe.id] = true
+        discovered = true
+        stat('recipesFound')
+      }
+    }
+    const iod = ingredientOfDay()
+    if (r.basket?.includes(iod)) stat('dailyDish')
+    if ((r.bestCombo || 0) >= 5) stat('combo5')
+    addXp(xpGain)
     persist()
     const pct = (v) => Math.round(v * 100)
     const bar = (name, v) => `<div class="rb"><span>${name}</span><div class="bar"><i style="width:${pct(v)}%"></i></div><b>${pct(v)}%</b></div>`
-    const rows = r.board
-      .slice()
-      .sort((a, b) => b.score - a.score)
-      .map((e, k) => `<div class="rr ${e.you ? 'me' : ''}"><span>${k + 1}</span><span>${e.name}</span><b>${pct(e.score)}%</b></div>`)
-      .join('')
+    const sorted = r.board.slice().sort((a, b) => b.score - a.score)
+    const rows = sorted.map((e, k) => `<div class="rr ${e.you ? 'me' : ''}"><span>${k + 1}</span><span>${String(e.name).replace(/[<>&]/g, '')}</span><b>${pct(e.score)}%</b></div>`).join('')
+    // Rivalry: who you beat / who beat you, by how much.
+    const meI = sorted.findIndex((e) => e.you)
+    let rival = ''
+    if (meI >= 0 && sorted.length > 1) {
+      const me = sorted[meI]
+      const below = sorted[meI + 1]
+      const above = sorted[meI - 1]
+      if (above) rival = `${String(above.name).replace(/[<>&]/g, '')} beat you by ${Math.max(1, pct(above.score - me.score))}% - rematch?`
+      else if (below) rival = `You beat ${String(below.name).replace(/[<>&]/g, '')} by ${Math.max(1, pct(me.score - below.score))}%!`
+    }
     const weakPct = pct(r.q[r.weak])
-    const title = r.pass ? (b.encore ? 'TOP HALF AGAIN!' : 'WHITE APRON!') : r.closeCall ? 'SO CLOSE!' : 'NOT TODAY'
+    const title = r.pass ? (newTier ? `${tier.short} APRON!` : 'TOP HALF AGAIN!') : r.closeCall ? 'SO CLOSE!' : 'NOT TODAY'
     const assist = !r.pass ? `<div class="chip">Comeback assist active: bigger green zones + extra cooking time next try</div>` : ''
-    const passLine = b.encore
-      ? `Top half again!${b.streak > 1 ? ` Win streak: ${b.streak} - keep it going for a bigger bonus.` : ' Pass again in a row to start a win streak bonus.'}`
-      : 'You ranked in the top half of the real chefs. Your white apron is yours for good!'
+    const next = TIERS[nextTier()]
+    const passLine = newTier
+      ? r.tier === 0
+        ? 'You ranked in the top half of the real chefs. Your white apron is yours for good!'
+        : `You earned the ${tier.name}!${nextTier() > (r.tier || 0) ? ` Next up: the ${next.name} (harder, pass at ${pct(next.passMin)}%).` : ' The highest apron there is!'}`
+      : `Top half again!${b.streak > 1 ? ` Win streak: ${b.streak}.` : ''}`
     const failLine = (r.closeCall ? 'You just missed the cut. Close call bonus earned!' : 'Every try pays: Wins, XP and a tip are yours.') + (b.lostStreak > 1 ? ` Your ${b.lostStreak}-win streak ended.` : '')
+    const chips = []
+    if (r.recipe) chips.push(`<span class="g">${r.recipe.icon} ${r.recipe.name}${discovered ? ' - NEW!' : ''}</span>`)
+    else chips.push('<span>No recipe - try matching ingredients!</span>')
+    chips.push(r.fit > 0 ? `<span class="g">Method fit: ${r.method}</span>` : r.fit < 0 ? `<span class="r">Wrong method: ${r.method}</span>` : '')
+    if (r.twist) chips.push(r.twistOk ? '<span class="g">Judge\'s Twist met</span>' : '<span class="r">Twist missed</span>')
+    if (r.rush) chips.push('<span class="g">Rush order bonus</span>')
+    if (r.bestCombo > 1) chips.push(`<span class="y">Best combo x${r.bestCombo}</span>`)
+    if (r.basket?.includes(iod)) chips.push(`<span class="g">${iconOf(iod)} Ingredient of the Day</span>`)
+    const votes = (r.votes || []).map((v) => (v ? '\u{1F44D}' : '\u{1F44E}')).join('')
     const html = `<div class="res">
       <h1 class="o ${r.pass ? 'pass' : 'fail'}">${title}</h1>
-      <p class="sub">${r.of > 1 ? `You placed #${r.rank} of ${r.of} real chefs. ` : ''}${r.pass ? passLine : failLine}</p>
+      <p class="sub">${tier.name} audition. ${r.of > 1 ? `You placed #${r.rank} of ${r.of} real chefs. ` : ''}${r.pass ? passLine : failLine}</p>
+      ${rival ? `<div class="rival o">${rival}</div>` : ''}
       <div class="cols">
         <div class="col">
+          ${r.photo ? `<img class="photo" src="${r.photo}" alt="Your dish">` : ''}
+          ${votes ? `<div class="votes">${votes}</div>` : ''}
           ${bar('Mystery ingredient', r.cats.mystery)}${bar('Technique', r.cats.technique)}${bar('Presentation + speed', r.cats.presentation)}
           <div class="steps4">${['chop', 'cook', 'season', 'plate'].map((k) => `<span class="${r.q[k] >= 0.9 ? 'g' : r.q[k] >= 0.6 ? 'y' : 'r'}">${k} ${pct(r.q[k])}%</span>`).join('')}</div>
+          <div class="chips">${chips.join('')}</div>
           <div class="tip">\u{1F4A1} ${weakPct >= 90 ? '<b>Judges:</b> Flawless technique on every step - keep cooking like that!' : `<b>Judge tip (${r.tip[0]} ${weakPct}%):</b> ${r.tip[1]}`}</div>
           ${assist}
         </div>
         <div class="col">
           <div class="board"><div class="rr head"><span>#</span><span>Chef</span><b>Score</b></div>${rows}</div>
-          <p class="rule">Pass: top half of the real chefs and at least 50%.</p>
+          <p class="rule">Pass: top half of the real chefs and at least ${pct(tier.passMin)}%.</p>
         </div>
       </div>
-      <div class="pay"><span>+${r.coins} Wins</span><span>+${r.pass ? 80 : 25 + Math.round(r.score * 30)} XP</span>${r.perfects ? `<span>${r.perfects} Perfect${r.perfects > 1 ? 's' : ''}</span>` : ''}${b.lines.map((l) => `<span>${l}</span>`).join('')}</div>
+      <div class="pay"><span>+${r.coins} Wins</span><span>+${xpGain} XP</span>${r.perfects ? `<span>${r.perfects} Perfect${r.perfects > 1 ? 's' : ''}</span>` : ''}${lines.map((l) => `<span>${l}</span>`).join('')}</div>
       <div class="btns">
-        <button class="btn o gr" id="res-again">${r.pass ? '▶ Audition Again' : '▶ Try Again'}</button>
-        ${r.pass && r.weak ? '' : `<button class="btn o bl" id="res-prac">\u{1F373} Practise ${r.tip[0]}</button>`}
+        <button class="btn o gr" id="res-again">${r.pass ? `▶ Go for ${TIERS[nextTier()].short}` : '▶ Rematch'}</button>
+        ${r.pass && r.weak ? '' : `<button class="btn o bl" id="res-prac">\u{1F393} Academy: ${r.tip[0]}</button>`}
+        ${r.photo ? '<button class="btn o" id="res-photo" style="background:linear-gradient(#ff9ad5,#d6337a)">\u{1F4F8} Save Photo</button>' : ''}
         <button class="btn o" id="res-back" style="background:linear-gradient(#8a93c9,#5b64a0)">Back to the plaza</button>
       </div>
     </div>`
@@ -1330,6 +1462,12 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     if (r.pass) {
       fx.confetti(player.position.x, 2.5, player.position.z, 120)
       sfx.confetti()
+    }
+    if (discovered) {
+      setTimeout(() => {
+        ui.splash('RECIPE DISCOVERED!', `${r.recipe.icon} ${r.recipe.name} added to your Recipe Book`)
+        sfx.discover()
+      }, 600)
     }
     const again = () => {
       sfx.click()
@@ -1344,7 +1482,16 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       g('res-prac').onclick = () => {
         sfx.click()
         toPlaza()
-        cooking.practice(r.tip[2])
+        openPractice(r.tip[2])
+      }
+    }
+    if (g('res-photo')) {
+      g('res-photo').onclick = () => {
+        const a = document.createElement('a')
+        a.href = r.photo
+        a.download = `can-you-cook-${(r.recipe?.id || r.mystery || 'dish').toLowerCase()}.jpg`
+        a.click()
+        sfx.click()
       }
     }
     g('res-back').onclick = () => {
@@ -1355,6 +1502,8 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
 
   function toPlaza() {
     regToken++
+    setMood('chill')
+    closeSideGame()
     net.leave()
     clearRemotes()
     showLine(true)
@@ -1456,11 +1605,13 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     }
   }
   let chaosT = 0
+  let moodBeforeChaos = 'chill'
   function startChaos(remote = false) {
     if (chaosT > 0) return
     if (!remote) relay('chaos')
     chaosT = 12
     ui.chaos(true)
+    moodBeforeChaos = getMood()
     setMood('chaos')
     sfx.chaos()
     startRain(12, 70)
@@ -1502,54 +1653,82 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   function buy(id) {
     const it = SHOP.find((s) => s.id === id)
     if (save.owned[id]) return true
-    if (!spend(it.price)) return false
+    if (it.lv && save.level < it.lv) {
+      sfx.error()
+      ui.toast(`Reach Chef Level ${it.lv} to buy ${it.name}`, 'bad')
+      return false
+    }
+    const price = marketPrice(it)
+    if (!spend(price)) return false
     save.owned[id] = true
     stat('buys')
     sfx.buy()
     fx.sparkle(player.renderPosition.x, 1.4, player.renderPosition.z, { count: 20 })
     ui.toast(`Bought ${it.name}!`, 'good')
-    if (it.hat) equip(it)
+    if (it.slot && it.slot !== 'perk') equip(it)
     updatePrices()
     return true
   }
-  function equip(it) {
-    save.hat = it ? it.id : null
+  function equip(it, slot = it?.slot || 'hat') {
+    save.equip ||= {}
+    save.equip[slot] = it ? it.id : null
+    if (slot === 'hat') save.hat = it ? it.id : null
     applyCosmetics(getAvatar())
+    if (slot === 'hat') sendLook()
     persist()
   }
   function applyCosmetics(avatar) {
     if (!avatar) return
     const it = SHOP.find((s) => s.id === save.hat)
-    addHat(avatar, it?.hat ?? null, '#e63946')
-    if (save.apron) addApron(avatar)
+    addHat(avatar, it?.hat ?? null, it?.color || '#e63946')
+    const t = heldTier()
+    if (save.apron || t >= 0) addApron(avatar, apronColor(Math.max(0, t)))
     else removeApron(avatar)
   }
   function updatePrices() {
     refreshLineUI()
   }
 
+  let shopTab = 'hat'
   function openShop() {
     const body = document.createElement('div')
     body.style.display = 'contents'
     const render = () => {
       body.innerHTML = ''
-      for (const it of SHOP) {
+      const tabs = document.createElement('div')
+      tabs.className = 'ptabs'
+      for (const [id, name] of [['hat', '🎩 Hats'], ['knife', '🔪 Knives'], ['pan', '🍳 Pans'], ['plate', '🍽️ Plates'], ['trail', '✨ Trails'], ['perk', '⭐ Perks']]) {
+        const b = document.createElement('button')
+        b.textContent = name
+        b.className = shopTab === id ? 'on' : ''
+        b.onclick = () => {
+          shopTab = id
+          sfx.click()
+          render()
+        }
+        tabs.appendChild(b)
+      }
+      body.appendChild(tabs)
+      for (const it of SHOP.filter((x) => (x.slot || 'perk') === shopTab)) {
         const owned = !!save.owned[it.id]
+        const locked = !owned && it.lv && save.level < it.lv
         const card = document.createElement('div')
-        card.className = 'card' + (owned ? ' done' : '')
-        const equipped = save.hat === it.id
-        card.innerHTML = `<div class="ci">${it.icon}</div><div class="cn o">${it.name}</div><div class="cd">${it.desc}</div>${owned ? '' : `<div class="price o"><i class="coin"></i><b>${it.price}</b></div>`}`
+        card.className = 'card' + (owned ? ' done' : '') + (locked ? ' locked' : '')
+        const isOn = it.slot && save.equip?.[it.slot] === it.id
+        const price = marketPrice(it)
+        card.innerHTML = `<div class="ci">${it.icon}</div><div class="cn o">${it.name}</div><div class="cd">${it.desc}</div>${locked ? `<div class="lvreq">Unlocks at Chef Lv ${it.lv}</div>` : ''}${owned ? '' : `<div class="price o"><i class="coin"></i><b>${price}</b>${price < it.price ? ` <s style="opacity:.6">${it.price}</s>` : ''}</div>`}`
         const b = document.createElement('button')
         if (!owned) {
-          b.textContent = 'Buy'
+          b.textContent = locked ? `Lv ${it.lv}` : 'Buy'
           b.className = 'alt'
+          b.disabled = !!locked
           b.onclick = () => {
             if (buy(it.id)) render()
           }
-        } else if (it.hat) {
-          b.textContent = equipped ? 'Unequip' : 'Equip'
+        } else if (it.slot && it.slot !== 'perk') {
+          b.textContent = isOn ? 'Unequip' : 'Equip'
           b.onclick = () => {
-            equip(equipped ? null : it)
+            equip(isOn ? null : it, it.slot)
             sfx.pop()
             render()
           }
@@ -1565,33 +1744,102 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     ui.panel('Shop', body)
   }
 
+  // --- Night Market: the day's deals + the Ingredient of the Day + this week's kitchen ------------------------------
+  const dealIds = () => {
+    const pool = SHOP.filter((x) => x.slot !== 'perk').map((x) => x.id)
+    let h = (new Date().getFullYear() * 400 + new Date().getMonth() * 32 + new Date().getDate()) >>> 0
+    const out = []
+    while (out.length < 3 && pool.length) {
+      h = (Math.imul(h ^ (h >>> 7), 2654435761) >>> 0) + 1
+      out.push(pool.splice(h % pool.length, 1)[0])
+    }
+    return out
+  }
+  // Market deals are 25% off (still Wins only).
+  const marketPrice = (it) => (dealIds().includes(it.id) ? Math.round(it.price * 0.75) : it.price)
+  function openMarket() {
+    if (ui.panelOpen()) return
+    const body = document.createElement('div')
+    body.style.display = 'contents'
+    const render = () => {
+      body.innerHTML = ''
+      const iod = ingredientOfDay()
+      const th = themeOfWeek()
+      const note = document.createElement('div')
+      note.className = 'pnote'
+      note.innerHTML = `Ingredient of the Day: <b>${iconOf(iod)} ${iod}</b> - cook with it for a quest bonus!<br>This week in the kitchen: <b>${th.name}</b>`
+      body.appendChild(note)
+      for (const id of dealIds()) {
+        const it = SHOP.find((x) => x.id === id)
+        const owned = !!save.owned[id]
+        const locked = !owned && it.lv && save.level < it.lv
+        const c = document.createElement('div')
+        c.className = 'card' + (owned ? ' done' : '') + (locked ? ' locked' : '')
+        c.innerHTML = `<div class="ci">${it.icon}</div><div class="cn o">${it.name}</div><div class="tag">TODAY 25% OFF</div><div class="cd">${it.desc}</div>${locked ? `<div class="lvreq">Unlocks at Chef Lv ${it.lv}</div>` : ''}${owned ? '' : `<div class="price o"><i class="coin"></i><b>${marketPrice(it)}</b> <s style="opacity:.6">${it.price}</s></div>`}`
+        const b = document.createElement('button')
+        b.textContent = owned ? 'Owned' : locked ? `Lv ${it.lv}` : 'Buy'
+        b.className = 'alt'
+        b.disabled = owned || !!locked
+        b.onclick = () => buy(id) && render()
+        c.appendChild(b)
+        body.appendChild(c)
+      }
+      // A recipe hint: one undiscovered recipe, two of its ingredients revealed.
+      const hidden = RECIPES.filter((x) => !save.recipes[x.id])
+      if (hidden.length) {
+        const rr = hidden[(new Date().getDate() + save.level) % hidden.length]
+        const c = document.createElement('div')
+        c.className = 'card'
+        c.innerHTML = `<div class="ci">🔮</div><div class="cn o">Recipe Rumour</div><div class="cd">The stall keeper whispers: "Try ${rr.needs.slice(0, 2).map((n) => iconOf(n) + ' ' + n).join(' + ')}... and ${rr.needs.length - 2} more. ${rr.method === 'raw' ? 'Serve it raw.' : rr.method === 'oven' ? 'Bake it.' : 'Pan it.'}"</div>`
+        body.appendChild(c)
+      }
+    }
+    render()
+    ui.panel('Night Market', body)
+  }
+
   let sessionT = 0
   let adBusy = false
   const AD_REWARD = 150 // Wins for a finished rewarded video (Wins only, never premium currency)
   const playClaimed = {}
   const DAY = 20 * 3600 * 1000
-  const claimable = () => Date.now() - save.daily > DAY || PLAYTIME.some((r, i) => sessionT >= r.t && !playClaimed[i])
+  const loginToday = () => save.login?.last === new Date().toDateString()
+  const claimable = () => !loginToday() || PLAYTIME.some((r, i) => sessionT >= r.t && !playClaimed[i])
+  void DAY
   function openRewards() {
     const body = document.createElement('div')
     body.style.display = 'contents'
     const render = () => {
       body.innerHTML = ''
+      // 7-day login calendar: come back on consecutive days for bigger rewards (a missed day restarts it).
+      const today = new Date().toDateString()
+      const yday = new Date(Date.now() - 86400000).toDateString()
+      const lg = save.login || { last: '', n: 0 }
+      const got = lg.last === today
+      const streakAlive = lg.last === yday || got
+      const dayIdx = got ? (lg.n - 1) % 7 : streakAlive ? lg.n % 7 : 0
+      const cal = document.createElement('div')
+      cal.className = 'cal'
+      cal.innerHTML = LOGIN_DAYS.map((c, i) => `<div class="d ${i < dayIdx || (got && i === dayIdx) ? 'got' : ''} ${i === dayIdx ? 'today' : ''}">Day ${i + 1}<b>${c}</b></div>`).join('')
+      body.appendChild(cal)
       const daily = document.createElement('div')
       daily.className = 'card'
-      const left = DAY - (Date.now() - save.daily)
-      const ready = left <= 0
-      daily.innerHTML = `<div class="ci">🎁</div><div class="cn o">Daily Chest</div><div class="cd">${ready ? 'Fresh chef supplies!' : 'Come back in ' + Math.ceil(left / 3600000) + 'h'}</div><div class="price o"><i class="coin"></i><b>100</b></div>`
+      daily.style.gridColumn = '1 / -1'
+      daily.innerHTML = `<div class="ci">🎁</div><div class="cn o">Daily Login - Day ${dayIdx + 1}</div><div class="cd">${got ? 'Claimed! Come back tomorrow for Day ' + ((dayIdx + 1) % 7 + 1) + '.' : 'Your reward for today is ready!'}</div><div class="price o"><i class="coin"></i><b>${LOGIN_DAYS[dayIdx]}</b></div>`
       const db = document.createElement('button')
-      db.textContent = ready ? 'Claim' : 'Locked'
-      db.disabled = !ready
+      db.textContent = got ? 'Claimed' : 'Claim'
+      db.disabled = got
       db.onclick = () => {
+        save.login = { last: today, n: (streakAlive ? lg.n : 0) + 1 }
         save.daily = Date.now()
-        const v = addCoins(100)
+        const v = addCoins(LOGIN_DAYS[dayIdx])
         sfx.coin()
         sfx.confetti()
-        fx.confetti(player.renderPosition.x, 2, player.renderPosition.z, 40)
-        ui.toast(`Daily chest: +${v} Wins!`, 'good')
+        fx.confetti(player.renderPosition.x, 2, player.renderPosition.z, 40 + dayIdx * 10)
+        ui.toast(`Day ${dayIdx + 1} login: +${v} Wins!`, 'good')
+        if (dayIdx === 6) ui.splash('7-DAY STREAK!', `+${v} Wins - see you tomorrow, chef!`)
         ui.setBang(claimable())
+        persist()
         render()
       }
       daily.appendChild(db)
@@ -1726,6 +1974,9 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     if (ui.panelOpen()) return
     if (stallNear === 'practice') return openPractice()
     if (stallNear === 'challenge') return openChallenges()
+    if (stallNear === 'market') return openMarket()
+    if (stallNear === 'hold:quiz') return startQuiz()
+    if (stallNear === 'hold:catch') return startCatch()
     if (stallNear?.startsWith('hold:')) return cooking.practice(stallNear.slice(5))
     if (!target || target.down) return
     playerCard(target)
@@ -1736,36 +1987,339 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     onKey(code, () => pendingPick?.(i))
   }
 
-  function openPractice() {
-    if (cooking.active || !['free', 'queue', 'holding'].includes(mode)) return ui.toast('Practice is open in the plaza and the holding room')
+  // --- Chef Academy: three lessons per minigame (faster each level), 1-3 stars, + free practice ----------
+  let academyTab = 'lessons'
+  const lessonKey = (kind, lv) => kind + lv
+  const lessonStars = (kind, lv) => save.lessons?.[lessonKey(kind, lv)] || 0
+  const lessonOpen = (kind, lv) => lv === 1 || lessonStars(kind, lv - 1) >= 1
+  function startLesson(kind, L) {
+    ui.closePanel()
+    const ok = cooking.practice(kind, {
+      speed: L.speed,
+      zone: L.zone,
+      onDone: (g) => {
+        const stars = starsFor(g)
+        const old = lessonStars(kind, L.lv)
+        save.lessons ||= {}
+        addXp(4 + stars * 2)
+        stat('practice')
+        recordPb('p_' + kind, g)
+        if (stars > old) {
+          save.lessons[lessonKey(kind, L.lv)] = stars
+          const v = addCoins((stars - old) * STAR_REWARD)
+          stat('lessonStars', stars - old)
+          sfx.unlock()
+          ui.splash('★'.repeat(stars) + '☆'.repeat(3 - stars), `${LESSONS.find((x) => x.kind === kind).name} ${L.lv} - +${v} Wins`)
+        } else {
+          sfx.ding()
+          ui.toast(`${'★'.repeat(stars) || 'No stars'} - your best is ${'★'.repeat(old)}. ${stars < 3 ? 'Try again!' : ''}`, stars ? 'good' : '')
+        }
+        if (stars < 3) setTimeout(() => ui.caption('Chef Sensei: ' + pick(SENSEI_TIPS), 6000), 900)
+        persist()
+      },
+    })
+    if (!ok) ui.toast('Finish what you are doing first!')
+  }
+  function openPractice(focusKind) {
+    if (cooking.active || !['free', 'queue', 'holding'].includes(mode)) return ui.toast('The academy is open in the plaza and the holding room')
     if (ui.panelOpen()) return
+    if (focusKind) academyTab = 'lessons'
     const body = document.createElement('div')
     body.style.display = 'contents'
-    const today = new Date().toDateString()
-    const earned = save.prac.d === today ? save.prac.earned : 0
-    const note = document.createElement('div')
-    note.style.cssText = 'grid-column:1/-1;text-align:center;font-size:calc(var(--u)*2);color:#cfd8ff;font-weight:500'
-    note.textContent = `Practice has no penalties. Perfect grades pay a few Wins (${earned}/${PRACTICE_CAP} today).`
-    body.appendChild(note)
-    for (const [kind, name, icon] of PRACTICE_LIST) {
-      const best = save.pb['p_' + kind]
-      const c = document.createElement('div')
-      c.className = 'card'
-      c.innerHTML = `<div class="ci">${icon}</div><div class="cn o">${name}</div><div class="cd">${best ? 'Best: ' + Math.round(best * 100) + '%' : 'Not tried yet'}</div>`
-      const b = document.createElement('button')
-      b.textContent = 'Play'
-      b.onclick = () => {
-        ui.closePanel()
-        cooking.practice(kind)
+    const render = () => {
+      body.innerHTML = ''
+      const tabs = document.createElement('div')
+      tabs.className = 'ptabs'
+      for (const [id, name] of [['lessons', '🎓 Lessons'], ['free', '🍳 Free Practice']]) {
+        const b = document.createElement('button')
+        b.textContent = name
+        b.className = academyTab === id ? 'on' : ''
+        b.onclick = () => {
+          academyTab = id
+          sfx.click()
+          render()
+        }
+        tabs.appendChild(b)
       }
-      c.appendChild(b)
-      body.appendChild(c)
+      body.appendChild(tabs)
+      const total = LESSONS.reduce((n, l) => n + LESSON_LEVELS.reduce((m, L) => m + lessonStars(l.kind, L.lv), 0), 0)
+      const note = document.createElement('div')
+      note.className = 'pnote'
+      if (academyTab === 'lessons') {
+        note.innerHTML = `Chef Sensei: "Each lesson is faster with a smaller green zone. Earn stars for Wins!" <b>${total} / ${LESSONS.length * 9} ★</b>`
+        body.appendChild(note)
+        for (const l of LESSONS) {
+          for (const L of LESSON_LEVELS) {
+            const st = lessonStars(l.kind, L.lv)
+            const open = lessonOpen(l.kind, L.lv)
+            const c = document.createElement('div')
+            c.className = 'card' + (open ? '' : ' locked') + (st === 3 ? ' done' : '')
+            if (focusKind && l.kind === focusKind && open && st < 3) c.style.boxShadow = '0 0 0 4px #ffd23a'
+            c.innerHTML = `<div class="ci">${l.icon}</div><div class="cn o">${l.name} ${L.lv}</div><div class="stars">${'★'.repeat(st)}${'☆'.repeat(3 - st)}</div><div class="cd">${open ? `Speed x${L.speed} · up to ${STAR_REWARD * 3} Wins` : `Get 1★ on ${l.name} ${L.lv - 1}`}</div>`
+            const b = document.createElement('button')
+            b.textContent = open ? (st ? 'Replay' : 'Start') : 'Locked'
+            b.disabled = !open
+            b.onclick = () => startLesson(l.kind, L)
+            c.appendChild(b)
+            body.appendChild(c)
+          }
+        }
+      } else {
+        const today = new Date().toDateString()
+        const earned = save.prac.d === today ? save.prac.earned : 0
+        note.textContent = `Practice has no penalties. Perfect grades pay a few Wins (${earned}/${PRACTICE_CAP} today).`
+        body.appendChild(note)
+        for (const [kind, name, icon] of PRACTICE_LIST) {
+          const best = save.pb['p_' + kind]
+          const c = document.createElement('div')
+          c.className = 'card'
+          c.innerHTML = `<div class="ci">${icon}</div><div class="cn o">${name}</div><div class="cd">${best ? 'Best: ' + Math.round(best * 100) + '%' : 'Not tried yet'}</div>`
+          const b = document.createElement('button')
+          b.textContent = 'Play'
+          b.onclick = () => {
+            ui.closePanel()
+            cooking.practice(kind)
+          }
+          c.appendChild(b)
+          body.appendChild(c)
+        }
+      }
     }
-    ui.panel('Practice Kitchen', body)
+    render()
+    ui.panel('Chef Academy', body)
   }
 
+  // --- daily quests ---------------------------------------------------------------------------------------------
+  function openQuests() {
+    rollQuests()
+    const body = document.createElement('div')
+    body.style.display = 'contents'
+    const render = () => {
+      body.innerHTML = ''
+      const list = questsFor()
+      const iod = ingredientOfDay()
+      const note = document.createElement('div')
+      note.className = 'pnote'
+      note.innerHTML = `New quests every day. Finish all three for a <b>+${QUEST_ALL_BONUS} Wins</b> bonus. Ingredient of the Day: <b>${iconOf(iod)} ${iod}</b>`
+      body.appendChild(note)
+      for (const q of list) {
+        const have = Math.max(0, questProg(q))
+        const done = have >= q.goal
+        const claimed = !!save.quests.claimed?.[q.id]
+        const c = document.createElement('div')
+        c.className = 'card' + (claimed ? ' done' : '')
+        c.innerHTML = `<div class="ci">${claimed ? '✅' : done ? '🎉' : '📜'}</div><div class="cn o">${q.desc}</div><div class="bar"><i style="width:${(have / q.goal) * 100}%"></i></div><div class="price o">${have}/${q.goal} <i class="coin"></i><b>${q.reward}</b></div>`
+        const b = document.createElement('button')
+        b.textContent = claimed ? 'Claimed' : done ? 'Claim' : 'In progress'
+        b.disabled = claimed || !done
+        b.className = done && !claimed ? 'alt' : ''
+        b.onclick = () => {
+          save.quests.claimed = { ...(save.quests.claimed || {}), [q.id]: true }
+          let v = addCoins(q.reward)
+          stat('questsDone')
+          sfx.coin()
+          if (list.every((x) => save.quests.claimed[x.id])) {
+            v += addCoins(QUEST_ALL_BONUS)
+            ui.splash('ALL QUESTS DONE!', `+${QUEST_ALL_BONUS} bonus Wins`)
+            sfx.levelUp()
+            fx.confetti(player.renderPosition.x, 2.5, player.renderPosition.z, 80)
+          }
+          ui.toast(`Quest complete: +${v} Wins`, 'good')
+          refreshQuestBang()
+          persist()
+          render()
+        }
+        c.appendChild(b)
+        body.appendChild(c)
+      }
+    }
+    render()
+    ui.panel('Daily Quests', body)
+  }
+
+  // --- recipe book ---------------------------------------------------------------------------------------------------
+  function openRecipes() {
+    const body = document.createElement('div')
+    body.style.display = 'contents'
+    const found = RECIPES.filter((r) => save.recipes?.[r.id]).length
+    const note = document.createElement('div')
+    note.className = 'pnote'
+    note.innerHTML = `Put all of a recipe's ingredients in your basket (and cook it the right way) for a big judge bonus. <b>${found} / ${RECIPES.length} discovered</b>`
+    body.appendChild(note)
+    for (const r of RECIPES) {
+      const have = !!save.recipes?.[r.id]
+      const c = document.createElement('div')
+      c.className = 'card' + (have ? ' done' : ' locked')
+      const how = r.method === 'raw' ? '🥗 Raw' : r.method === 'oven' ? '♨️ Bake' : '🍳 Pan'
+      c.innerHTML = have
+        ? `<div class="ci">${r.icon}</div><div class="cn o">${r.name}</div><div class="cd">${r.needs.map((n) => iconOf(n) + ' ' + n).join(' · ')}</div><div class="tag">${how} · +${Math.round(r.bonus * 100)}%</div>`
+        : `<div class="ci">❔</div><div class="cn o">???</div><div class="cd">${r.needs.length} ingredients · starts with ${iconOf(r.needs[0])}</div><div class="tag">${how}</div>`
+      body.appendChild(c)
+    }
+    ui.panel('Recipe Book', body)
+  }
+
+  // --- side games: holding-room Taste Test + Veggie Catch (also on the balcony) -------------------------------------
+  let sideRaf = 0
+  let sideLocked = false
+  let quizLeft = 10
+  function closeSideGame() {
+    cancelAnimationFrame(sideRaf)
+    sideRaf = 0
+    ui.side(null)
+    if (sideLocked) {
+      sideLocked = false
+      if (['holding', 'cook'].includes(mode) || cooking.phase === 'wait') player.locked = false
+    }
+  }
+  function sideShell(title, inner) {
+    const el = ui.side(`<button class="sx" id="sd-x">✕</button><div class="sh o">${title}</div>${inner}`)
+    el.querySelector('#sd-x').onclick = () => {
+      sfx.close()
+      closeSideGame()
+    }
+    return el
+  }
+  function startQuiz() {
+    if (quizLeft <= 0) return ui.toast('No more taste tests this wait - try Veggie Catch!')
+    const [answer, clue] = pick(QUIZ)
+    const wrong = QUIZ.map((q) => q[0]).filter((n) => n !== answer).sort(() => Math.random() - 0.5).slice(0, 3)
+    const opts = [answer, ...wrong].sort(() => Math.random() - 0.5)
+    const el = sideShell(`\u{1F445} TASTE TEST (${quizLeft} left)`, `<div class="clue o">"${clue}"</div><div class="opts">${opts.map((o) => `<button data-n="${o}">${iconOf(o)} ${o}</button>`).join('')}</div>`)
+    el.querySelectorAll('.opts button').forEach((b) => {
+      b.onclick = () => {
+        const ok = b.dataset.n === answer
+        el.querySelectorAll('.opts button').forEach((x) => {
+          x.disabled = true
+          if (x.dataset.n === answer) x.className = 'ok'
+        })
+        if (!ok) b.className = 'no'
+        quizLeft--
+        stat('quiz')
+        if (ok) {
+          const v = addCoins(3)
+          sfx.good()
+          ui.pop(`+${v}`, 'good')
+        } else sfx.miss()
+        setTimeout(() => ui.$('side').classList.contains('show') && (quizLeft > 0 ? startQuiz() : closeSideGame()), 900)
+      }
+    })
+  }
+  function startCatch() {
+    cancelAnimationFrame(sideRaf)
+    const el = sideShell('\u{1F955} VEGGIE CATCH', `<div class="catch" id="ct"><div class="bowl" id="bowl"></div></div><div class="srow"><span id="ct-s">Score 0</span><span id="ct-t">30s</span></div><div class="pnote" style="margin-top:4px">Drag (or ←/→) to catch veggies. Avoid the bombs!</div>`)
+    if (!player.locked) {
+      player.locked = true
+      sideLocked = true
+    }
+    const box = el.querySelector('#ct')
+    const bowl = el.querySelector('#bowl')
+    let bx = 0.5
+    let score = 0
+    let t = 30
+    let spawn = 0
+    const items = []
+    const keys = { l: false, r: false }
+    const veg = Object.values(CRATES).flat().map((x) => x[1])
+    const move = (e) => {
+      const r = box.getBoundingClientRect()
+      bx = Math.max(0.08, Math.min(0.92, (e.clientX - r.left) / r.width))
+    }
+    box.addEventListener('pointerdown', (e) => {
+      move(e)
+      try {
+        box.setPointerCapture(e.pointerId)
+      } catch {}
+    })
+    box.addEventListener('pointermove', (e) => (e.buttons || e.pointerType !== 'mouse') && move(e))
+    box.addEventListener('pointermove', (e) => e.pointerType === 'mouse' && move(e))
+    const kd = (e) => {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.l = e.type === 'keydown'
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.r = e.type === 'keydown'
+    }
+    window.addEventListener('keydown', kd)
+    window.addEventListener('keyup', kd)
+    let last = performance.now()
+    const step = (now) => {
+      if (!document.body.contains(bowl)) {
+        window.removeEventListener('keydown', kd)
+        window.removeEventListener('keyup', kd)
+        return
+      }
+      const dt = Math.min(0.05, (now - last) / 1000)
+      last = now
+      t -= dt
+      bx = Math.max(0.08, Math.min(0.92, bx + ((keys.r ? 1 : 0) - (keys.l ? 1 : 0)) * dt * 1.4))
+      bowl.style.left = bx * 100 + '%'
+      spawn -= dt
+      if (spawn <= 0) {
+        spawn = Math.max(0.28, 0.75 - (30 - t) * 0.015)
+        const bomb = Math.random() < 0.16
+        const d = document.createElement('div')
+        d.className = 'f'
+        d.textContent = bomb ? '💣' : pick(veg)
+        box.appendChild(d)
+        items.push({ d, x: 0.08 + Math.random() * 0.84, y: -0.05, v: 0.35 + Math.random() * 0.35 + (30 - t) * 0.01, bomb })
+      }
+      for (let i = items.length - 1; i >= 0; i--) {
+        const it = items[i]
+        it.y += it.v * dt
+        it.d.style.left = it.x * 100 + '%'
+        it.d.style.top = it.y * 100 + '%'
+        if (it.y > 0.86 && it.y < 0.98 && Math.abs(it.x - bx) < 0.12) {
+          if (it.bomb) {
+            score = Math.max(0, score - 3)
+            sfx.splat()
+          } else {
+            score++
+            sfx.pop()
+          }
+          it.d.remove()
+          items.splice(i, 1)
+        } else if (it.y > 1.05) {
+          it.d.remove()
+          items.splice(i, 1)
+        }
+      }
+      el.querySelector('#ct-s').textContent = 'Score ' + score
+      el.querySelector('#ct-t').textContent = Math.max(0, Math.ceil(t)) + 's'
+      if (t <= 0) {
+        window.removeEventListener('keydown', kd)
+        window.removeEventListener('keyup', kd)
+        stat('caught', score)
+        const v = score ? addCoins(Math.min(10, Math.floor(score / 3))) : 0
+        save.chal = { ...(save.chal || {}), catch: Math.max(save.chal?.catch || 0, score) }
+        persist()
+        sfx.fanfare()
+        sideShell('\u{1F955} VEGGIE CATCH', `<div class="clue o">You caught ${score}!</div><div class="pnote">Best: ${save.chal.catch}${v ? ` · +${v} Wins` : ''}</div><div class="opts" style="grid-template-columns:1fr"><button id="ct-again" class="ok">Play again</button></div>`)
+        ui.$('side').querySelector('#ct-again').onclick = startCatch
+        return
+      }
+      sideRaf = requestAnimationFrame(step)
+    }
+    sideRaf = requestAnimationFrame(step)
+  }
+
+  // --- chef actions on the avatar while a minigame is open (chop / stir / shake) ----------------------------------------
+  const ACTS = {
+    chop: { len: 0.42, loop: true, tracks: { ArmR1: [[0, -75, 0, 10], [0.21, -15, 0, 10], [0.42, -75, 0, 10]], Spine2: [[0, 8, 0, 0], [0.42, 8, 0, 0]], Neck1: [[0, 18, 0, 0], [0.42, 18, 0, 0]] } },
+    stir: { len: 0.8, loop: true, tracks: { ArmR1: [[0, -55, 20, -15], [0.2, -55, -10, 0], [0.4, -55, 20, 15], [0.6, -55, 40, 0], [0.8, -55, 20, -15]], Neck1: [[0, 15, 0, 0], [0.8, 15, 0, 0]] } },
+    shake: { len: 0.3, loop: true, tracks: { ArmR1: [[0, -95, 0, 0], [0.15, -70, 0, 0], [0.3, -95, 0, 0]], ArmR2: [[0, -20, 0, 0], [0.15, 10, 0, 0], [0.3, -20, 0, 0]] } },
+  }
+  function playAct(kind) {
+    if (kind && ACTS[kind]) playEmote?.(ACTS[kind])
+    else stopEmote?.()
+  }
+
+  // --- Chef Sensei at the academy stall --------------------------------------------------------------------------------
+  const sensei = crowd.spawn({ name: 'Chef Sensei', x: PRACTICE_SPOT.x - 1.3, z: PRACTICE_SPOT.z, yaw: Math.PI / 2, look: { top: '#ffffff', pants: '#222', hair: '#dcdcdc', skin: '#e0b48c', coat: true, beard: true, style: 'fringe', apron: false, mouth: 'smile', noAcc: true } })
+  addHat(sensei.avatar, 'chef', '#ffffff')
+  let senseiCd = 0
+  const marketKeeper = crowd.spawn({ name: 'Market Mo', x: MARKET_SPOT.x - 1.3, z: MARKET_SPOT.z, yaw: Math.PI / 2, look: { top: '#6a2bd6', pants: '#222', hair: '#3a2010', skin: '#a8714a', coat: false, style: 'spiky', apron: false, mouth: 'smile', noAcc: true } })
+  void marketKeeper
+
   const $ = ui.$
-  $('b-practice').onclick = openPractice
+  $('b-practice').onclick = () => openPractice()
   $('t-shop').onclick = openShop
 
   // --- Bloxity platform hub (only when this game is a platform's hub; null for a normal game) ---------
@@ -1834,6 +2388,19 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   })
   $('t-rewards').onclick = openRewards
   $('t-awards').onclick = openAwards
+  $('t-quests').onclick = openQuests
+  $('t-recipes').onclick = openRecipes
+  {
+    // Balcony: Veggie Catch next to THROW / CHEER.
+    const b = document.createElement('button')
+    b.className = 'btn o'
+    b.id = 'b-catch'
+    b.style.background = 'linear-gradient(#7be25f,#2f9a3b)'
+    b.textContent = '🥕 CATCH (C)'
+    b.onclick = () => cooking.phase === 'wait' && startCatch()
+    $('actbtns').appendChild(b)
+    onKey('KeyC', () => cooking.phase === 'wait' && !ui.$('side').classList.contains('show') && startCatch())
+  }
   $('t-scare').onclick = () => scareAll()
   $('t-shuffle').onclick = () => shuffle()
   $('t-emoji').onclick = emoji
@@ -1918,6 +2485,11 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
   let lastLineLen = -1
   const focus = new Vector3()
   const shake = { x: 0, y: 0 }
+  let shakeAmt = 0
+  let trailAcc = 0
+  let themeLight = null
+  let themeFxAcc = 0
+  const judgeCam = new Vector3()
 
   function update(dt, t) {
     clock = t
@@ -2032,12 +2604,47 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
         if (Math.random() < dt * 14) fx.spawn({ x: st.x - 1.2 + rnd(-0.2, 0.2), y: 2.5, z: st.z + 0.3 + rnd(-0.2, 0.2), vx: rnd(-0.1, 0.1), vy: rnd(0.8, 1.5), vz: rnd(-0.1, 0.1), life: rnd(1.1, 1.8), size: 0.4, size2: 1.4, color: '#ffffff', alpha: 0.32 })
       }
     }
+    // this week's kitchen theme: a tinted light + falling snow / rising bubbles / twinkling stars
+    if (cooking.active) {
+      const th = themeOfWeek()
+      if (th.tint && !themeLight) {
+        themeLight = new PointLight(th.tint, 14, 45, 1.2)
+        themeLight.position.set(KITCHEN.ox, 9, 0)
+        scene.add(themeLight)
+      }
+      if (th.fx && (themeFxAcc += dt * 10) > 1) {
+        themeFxAcc = 0
+        const k = th.fx.kind
+        fx.spawn({ x: p.x + rnd(-14, 14), y: k === 'snow' ? 9 : k === 'bubbles' ? 0.5 : rnd(4, 9), z: p.z + rnd(-12, 8), vx: rnd(-0.2, 0.2), vy: k === 'snow' ? -1.2 : k === 'bubbles' ? 1 : 0, vz: rnd(-0.2, 0.2), life: k === 'stars' ? 1.2 : 6, size: k === 'stars' ? 0.25 : 0.22, size2: k === 'bubbles' ? 0.35 : 0.1, color: th.fx.color, alpha: 0.75, additive: k === 'stars', shape: 2 })
+      }
+    } else if (themeLight) {
+      scene.remove(themeLight)
+      themeLight = null
+    }
+    // cosmetic trail behind the player while moving
+    const trail = equipped('trail')
+    if (trail && Math.hypot(player.velocity.x, player.velocity.z) > 1 && (trailAcc += dt * 22) > 1) {
+      trailAcc = 0
+      fx.spawn({ x: p.x + rnd(-0.25, 0.25), y: p.y + 0.3, z: p.z + rnd(-0.25, 0.25), vx: rnd(-0.2, 0.2), vy: rnd(0.3, 0.8), vz: rnd(-0.2, 0.2), life: rnd(0.6, 1), size: 0.35, size2: 0.05, color: trail.id === 'trail_fire' ? pick(['#ff6a00', '#ffb02e', '#ff3d00']) : trail.color, additive: true, alpha: 0.9, shape: 2 })
+    }
+    // the Sensei greets you with a tip now and then
+    senseiCd -= dt
+    if (inPlaza() && senseiCd <= 0 && Math.hypot(p.x - PRACTICE_SPOT.x, p.z - PRACTICE_SPOT.z) < 7) {
+      senseiCd = 25
+      ui.caption('Chef Sensei: ' + pick(SENSEI_TIPS), 6000)
+    }
     crowd.update(dt, t)
     plaza.update(dt, t, focus)
     updateTomatoes(dt)
     fx.update(dt, camera)
     ui.tick(dt)
 
+    // grade / event shake (decays fast); chaos below drives its own
+    if (chaosT <= 0) {
+      shake.x = shakeAmt ? rnd(-1, 1) * shakeAmt : 0
+      shake.y = shakeAmt ? rnd(-1, 1) * shakeAmt : 0
+      shakeAmt = shakeAmt > 0.002 ? shakeAmt * Math.exp(-dt * 9) : 0
+    }
     // chaos
     if (chaosT > 0) {
       chaosT -= dt
@@ -2047,7 +2654,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       if (Math.random() < dt * 1.2) for (const n of named()) if (n.wander && !n.down) n.walkTo(Math.max(PLAZA.minX + 3, Math.min(PLAZA.maxX - 3, n.x + rnd(-10, 10))), Math.max(-2, Math.min(PLAZA.maxZ - 3, n.z + rnd(-10, 10))), { speed: 6 })
       if (chaosT <= 0) {
         ui.chaos(false)
-        setMood('chill')
+        setMood(moodBeforeChaos || 'chill')
         shake.x = shake.y = 0
         ui.toast('Chaos is over... for now.')
       }
@@ -2104,8 +2711,9 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     if (mode === 'free' || (mode === 'queue' && qFree)) {
       if (Math.hypot(p.x - PRACTICE_SPOT.x, p.z - PRACTICE_SPOT.z) < 4.2) stallNear = 'practice'
       else if (Math.hypot(p.x - CHALLENGE_SPOT.x, p.z - CHALLENGE_SPOT.z) < 4.2) stallNear = 'challenge'
+      else if (Math.hypot(p.x - MARKET_SPOT.x, p.z - MARKET_SPOT.z) < 4.2) stallNear = 'market'
     } else if (mode === 'holding') {
-      const st = holdStations.find((h) => Math.hypot(p.x - h.x, p.z - h.z) < 2.6)
+      const st = !ui.$('side').classList.contains('show') && holdStations.find((h) => Math.hypot(p.x - h.x, p.z - h.z) < 2.6)
       if (st) stallNear = 'hold:' + st.kind
     }
     if (cooking.active) {
@@ -2113,7 +2721,7 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       ui.setPrompt(!!pr, '', pr?.action, pr?.name)
     } else if (stallNear && !ui.panelOpen()) {
       const h = stallNear.startsWith('hold:') && holdStations.find((x) => 'hold:' + x.kind === stallNear)
-      ui.setPrompt(true, '', h ? 'Practise ' + h.name : stallNear === 'practice' ? 'Practice Kitchen' : 'Mini Challenges', 'Press E / tap')
+      ui.setPrompt(true, '', h ? (h.game ? 'Play ' + h.name : 'Practise ' + h.name) : stallNear === 'practice' ? 'Chef Academy' : stallNear === 'market' ? 'Night Market' : 'Mini Challenges', 'Press E / tap')
     } else ui.setPrompt(!!target && !ui.panelOpen(), target?.name, 'Player ⚙', 'Press E / tap')
 
     // audio feedback for movement
@@ -2131,7 +2739,10 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
     wasGrounded = player.grounded
     lastVy = player.velocity.y
     setFountainDistance(Math.hypot(p.x - FOUNTAIN.x, p.z - FOUNTAIN.z))
-    if (Math.floor(sessionT) % 2 === 0) ui.setBang(claimable())
+    if (Math.floor(sessionT) % 2 === 0) {
+      ui.setBang(claimable())
+      refreshQuestBang()
+    }
   }
 
   function postCamera() {
@@ -2146,6 +2757,19 @@ export async function createHub({ scene, camera, renderer, getAvatar }) {
       camera.position.set(KITCHEN.ox - 6 + 24 * e, 2.4 + 7 * e, KITCHEN.start.z + 3 - 5 * e)
       camera.lookAt(KITCHEN.ox, 2.5, -2)
     }
+    if (cam.mode === 'judge' && cam.judge) {
+      const j = cam.judge
+      if (!cam.jInit) {
+        judgeCam.copy(camera.position)
+        cam.jInit = true
+      }
+      const k = 1 - Math.exp(-lastDt * 3.5)
+      judgeCam.x += (j.x - judgeCam.x) * k
+      judgeCam.y += (3.1 - judgeCam.y) * k
+      judgeCam.z += (j.z + 3.4 - judgeCam.z) * k
+      camera.position.copy(judgeCam)
+      camera.lookAt(j.x, 2.5, j.z)
+    } else cam.jInit = false
     if (shake.x || shake.y) {
       camera.position.x += shake.x
       camera.position.y += shake.y
