@@ -119,7 +119,7 @@ function setAvatar(next) {
 }
 
 setAvatar(buildDefaultCharacter()) // Bloxity base rig replaces this once loaded
-hub = await createHub({ scene, camera, renderer, getAvatar: () => avatar })
+hub = await createHub({ scene, camera, renderer, getAvatar: () => avatar, playEmote: (clip) => animator?.playEmote(clip), stopEmote: () => animator?.stopEmote() })
 hub.applyCosmetics(avatar)
 
 async function loadAvatar() {

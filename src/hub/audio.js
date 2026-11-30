@@ -215,6 +215,112 @@ export const sfx = {
     sfx.bonk()
     tone({ type: 'sawtooth', f: 520, f2: 90, dur: 0.4, g: 0.07 })
   },
+  // --- kitchen ---------------------------------------------------------------
+  // Knife on the board: a woody thunk, pitched up a little with each chop in a row.
+  chop(i = 0) {
+    const p = 1 + Math.min(8, i) * 0.06
+    noise({ dur: 0.07, g: 0.32, type: 'bandpass', f: 1400 * p, q: 2.2 })
+    tone({ type: 'sine', f: 210 * p, f2: 80, dur: 0.1, g: 0.3 })
+    tone({ type: 'triangle', f: 2400 * p, f2: 1600, dur: 0.05, g: 0.05, delay: 0.01 })
+  },
+  ovenTick() {
+    tone({ type: 'square', f: 2200, dur: 0.02, g: 0.03 })
+  },
+  ovenDoor() {
+    tone({ type: 'sawtooth', f: 180, f2: 120, dur: 0.35, g: 0.05 })
+    noise({ dur: 0.3, g: 0.08, type: 'bandpass', f: 600, q: 3 })
+    tone({ type: 'sine', f: 90, f2: 60, dur: 0.15, g: 0.25, delay: 0.3 })
+  },
+  grind() {
+    for (let i = 0; i < 3; i++) noise({ dur: 0.04, g: 0.12, type: 'bandpass', f: rand(2500, 4200), q: 4, delay: i * 0.035 })
+  },
+  pour() {
+    noise({ dur: 0.5, g: 0.12, type: 'bandpass', f: 900, f2: 500, q: 1.5, attack: 0.05 })
+  },
+  // Grade feedback: PERFECT gets a bright sparkle, combos climb a major scale.
+  perfect(combo = 1) {
+    const base = 659 * Math.pow(2, (Math.min(combo, 8) - 1) * (2 / 12))
+    ;[1, 1.25, 1.5, 2].forEach((k, i) => tone({ type: 'triangle', f: base * k, dur: 0.22, g: 0.1, delay: i * 0.045 }))
+    tone({ type: 'sine', f: base * 4, dur: 0.5, g: 0.04, delay: 0.18 })
+  },
+  good() {
+    tone({ type: 'triangle', f: 587, dur: 0.12, g: 0.1 })
+    tone({ type: 'triangle', f: 784, dur: 0.18, g: 0.1, delay: 0.07 })
+  },
+  miss() {
+    tone({ type: 'sawtooth', f: 200, f2: 120, dur: 0.22, g: 0.06 })
+  },
+  tick(urgent = false) {
+    tone({ type: 'square', f: urgent ? 1320 : 880, dur: 0.05, g: urgent ? 0.09 : 0.05 })
+  },
+  heartbeat() {
+    tone({ type: 'sine', f: 70, f2: 40, dur: 0.14, g: 0.4 })
+    tone({ type: 'sine', f: 62, f2: 38, dur: 0.16, g: 0.3, delay: 0.2 })
+  },
+  whistle() {
+    tone({ type: 'sine', f: 2100, f2: 2300, dur: 0.18, g: 0.12 })
+    tone({ type: 'sine', f: 2300, f2: 1900, dur: 0.35, g: 0.12, delay: 0.2 })
+  },
+  // Judges: each has their own voice pitch for the typewriter blips.
+  voice(judge = 0) {
+    const base = [150, 260, 200][judge % 3]
+    tone({ type: judge === 1 ? 'triangle' : 'sawtooth', f: base * rand(0.9, 1.15), dur: 0.05, g: judge === 1 ? 0.08 : 0.035 })
+  },
+  drumroll(sec = 1.6) {
+    const n = Math.floor(sec / 0.045)
+    for (let i = 0; i < n; i++) noise({ dur: 0.05, g: 0.05 + (i / n) * 0.12, type: 'bandpass', f: 220, q: 0.8, delay: i * 0.045 })
+    noise({ dur: 0.6, g: 0.3, type: 'highpass', f: 4500, delay: sec })
+    tone({ type: 'sine', f: 110, f2: 50, dur: 0.4, g: 0.35, delay: sec })
+  },
+  trombone() {
+    ;[[392, 0], [370, 0.35], [349, 0.7], [330, 1.05]].forEach(([f, d], i) => tone({ type: 'sawtooth', f, f2: i === 3 ? 280 : f * 0.98, dur: i === 3 ? 1.1 : 0.32, g: 0.07, delay: d }))
+  },
+  ooh() {
+    noise({ dur: 1.3, g: 0.14, type: 'bandpass', f: 500, f2: 900, q: 3, attack: 0.25 })
+    noise({ dur: 1.3, g: 0.08, type: 'bandpass', f: 1100, f2: 1500, q: 4, attack: 0.3 })
+  },
+  applause(sec = 2.2) {
+    const n = Math.floor(sec * 40)
+    for (let i = 0; i < n; i++) noise({ dur: 0.03, g: rand(0.03, 0.09) * (1 - i / n), type: 'bandpass', f: rand(1200, 3600), q: 2, delay: rand(0, sec) })
+  },
+  cheer() {
+    sfx.applause(2.6)
+    noise({ dur: 1.6, g: 0.12, type: 'bandpass', f: 700, f2: 1400, q: 2, attack: 0.15 })
+  },
+  levelUp() {
+    ;[523, 659, 784, 1047, 1319, 1568].forEach((f, i) => tone({ type: 'triangle', f, dur: 0.3, g: 0.11, delay: i * 0.07 }))
+    noise({ dur: 0.6, g: 0.08, type: 'highpass', f: 6000, delay: 0.4 })
+  },
+  unlock() {
+    tone({ type: 'sine', f: 784, f2: 1568, dur: 0.4, g: 0.12 })
+    ;[1047, 1319, 1568].forEach((f, i) => tone({ type: 'triangle', f, dur: 0.4, g: 0.08, delay: 0.25 + i * 0.09 }))
+  },
+  discover() {
+    ;[659, 831, 988, 1319].forEach((f, i) => tone({ type: 'sine', f, dur: 0.6, g: 0.1, delay: i * 0.12 }))
+    tone({ type: 'triangle', f: 330, dur: 1.2, g: 0.12 })
+  },
+}
+
+// Sizzle bed: a looping hiss whose level follows how close the pan is to done (0 = off).
+let sizzleGain = null
+export function setSizzle(level) {
+  if (!ctx) return
+  if (!sizzleGain) {
+    const n = loopNoise()
+    const hp = ctx.createBiquadFilter()
+    hp.type = 'highpass'
+    hp.frequency.value = 3500
+    sizzleGain = gain(0, sfxBus)
+    n.connect(hp)
+    hp.connect(sizzleGain)
+  }
+  sizzleGain.gain.setTargetAtTime(Math.max(0, Math.min(1, level)) * 0.12, ctx.currentTime, 0.08)
+}
+
+// Music urgency (final seconds of the cook): tempo up + a heartbeat under the beat.
+let urgency = 0
+export function setUrgency(u) {
+  urgency = Math.max(0, Math.min(1, u))
 }
 
 // Distance (m) to the fountain: louder water the closer you are.
@@ -225,8 +331,9 @@ export function setFountainDistance(d) {
 }
 
 export function setMood(m) {
-  mood = m
+  if (CHORDS[m]) mood = m
 }
+export const getMood = () => mood
 
 // --- ambience ------------------------------------------------------------------
 function loopNoise() {
@@ -298,7 +405,29 @@ const CHORDS = {
     [52, [56, 59, 64]],
     [45, [57, 60, 64]],
   ],
+  // the kitchen: driving minor groove
+  tense: [
+    [45, [57, 60, 64, 67]],
+    [41, [57, 60, 65, 69]],
+    [43, [55, 59, 62, 67]],
+    [40, [56, 59, 64, 68]],
+  ],
+  // balcony + judging: slow, held, unresolved
+  suspense: [
+    [38, [62, 65, 69, 72]],
+    [39, [63, 67, 70, 74]],
+    [38, [62, 65, 69, 72]],
+    [37, [61, 65, 68, 72]],
+  ],
+  // a pass: bright major lift
+  triumph: [
+    [48, [64, 67, 72, 76]],
+    [53, [65, 69, 72, 77]],
+    [55, [67, 71, 74, 79]],
+    [48, [64, 67, 72, 76]],
+  ],
 }
+const BPM = { chill: 104, chaos: 150, tense: 128, suspense: 72, triumph: 116 }
 const SCALE = [72, 74, 76, 79, 81, 84]
 
 function startMusic() {
@@ -306,9 +435,9 @@ function startMusic() {
   let next = ctx.currentTime + 0.2
   setInterval(() => {
     if (!ctx) return
-    const eighth = (60 / (mood === 'chaos' ? 150 : 104)) / 2
+    const eighth = (60 / ((BPM[mood] || 104) * (1 + urgency * 0.35))) / 2
     while (next < ctx.currentTime + 0.3) {
-      const chord = CHORDS[mood][Math.floor(step / 8) % 4]
+      const chord = (CHORDS[mood] || CHORDS.chill)[Math.floor(step / 8) % 4]
       const s = step % 8
       const delay = next - ctx.currentTime
       if (s === 0 || s === 4) note(mtof(chord[0] - (s === 4 ? 0 : 0)), eighth * 3.2, 0.5, 'triangle', delay)
@@ -320,7 +449,12 @@ function startMusic() {
       if (s % 4 === 2 && Math.random() < 0.55 && mood === 'chill') {
         note(mtof(SCALE[Math.floor(Math.random() * SCALE.length)]), eighth * 2.5, 0.28, 'sine', delay, true)
       }
-      if (s % 2 === 1) noise({ dur: 0.04, g: 0.05, type: 'highpass', f: 7000, delay, bus: musicBus })
+      if (s % 2 === 1) noise({ dur: 0.04, g: mood === 'suspense' ? 0.02 : 0.05, type: 'highpass', f: 7000, delay, bus: musicBus })
+      if (mood === 'tense' && (s === 0 || s === 3 || s === 4)) tone({ type: 'sine', f: 90, f2: 45, dur: 0.12, g: 0.22, delay, bus: musicBus })
+      if (urgency > 0.3 && s % 4 === 0) {
+        tone({ type: 'sine', f: 70, f2: 40, dur: 0.14, g: 0.3 * urgency, delay, bus: musicBus })
+        tone({ type: 'sine', f: 62, f2: 38, dur: 0.14, g: 0.22 * urgency, delay: delay + eighth * 0.6, bus: musicBus })
+      }
       next += eighth
       step++
     }

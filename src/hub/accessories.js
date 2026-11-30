@@ -67,17 +67,23 @@ export function addBackpack(root, color = '#3aa655') {
   spine.add(mesh(G.pack, m('pack' + color, color), 0, 1.25, -0.8))
 }
 
-// The white apron won at the audition (permanent). Sits on the front of the torso.
-export function addApron(root) {
+// The apron won at the audition (permanent): white first, then the apron-ladder colours
+// (bronze / silver / gold / black). Sits on the front of the torso.
+export function addApron(root, color = '#ffffff') {
   const spine = root.nodes?.Spine1 ?? root.getObjectByName('Spine1')
-  if (!spine || spine.getObjectByName('cyc_apron')) return
+  if (!spine) return
+  const old = spine.getObjectByName('cyc_apron')
+  if (old && old.userData.color === color) return
+  if (old) spine.remove(old)
   const g = new Group()
   g.name = 'cyc_apron'
-  const white = m('apron', '#ffffff', { roughness: 0.8 })
-  g.add(mesh(new BoxGeometry(1.25, 1.7, 0.1), white, 0, 1.25, 0.42))
-  g.add(mesh(new BoxGeometry(0.95, 0.5, 0.12), m('apronp', '#eeeeee', { roughness: 0.9 }), 0, 0.9, 0.47))
-  g.add(mesh(new BoxGeometry(0.16, 0.2, 0.12), white, -0.4, 2.15, 0.4))
-  g.add(mesh(new BoxGeometry(0.16, 0.2, 0.12), white, 0.4, 2.15, 0.4))
+  g.userData.color = color
+  const metal = color !== '#ffffff' && color !== '#1a1a22'
+  const main = m('apron' + color, color, { roughness: metal ? 0.45 : 0.8, metalness: metal ? 0.35 : 0 })
+  g.add(mesh(new BoxGeometry(1.25, 1.7, 0.1), main, 0, 1.25, 0.42))
+  g.add(mesh(new BoxGeometry(0.95, 0.5, 0.12), m('apronp' + color, color === '#ffffff' ? '#eeeeee' : color, { roughness: 0.9 }), 0, 0.9, 0.47))
+  g.add(mesh(new BoxGeometry(0.16, 0.2, 0.12), main, -0.4, 2.15, 0.4))
+  g.add(mesh(new BoxGeometry(0.16, 0.2, 0.12), main, 0.4, 2.15, 0.4))
   spine.add(g)
 }
 

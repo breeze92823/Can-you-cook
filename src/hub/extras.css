@@ -1,0 +1,74 @@
+/* Player-experience pass: grade pops, countdown, urgent clock, side mini-games, new panels. */
+
+/* quests + recipes tiles (second column next to Shop / Rewards) */
+#t-quests { left: calc(var(--u) * 14.6); top: calc(var(--u) * 34.4); } #t-quests .ico { background: linear-gradient(#ffd23a, #e88a00); }
+#t-recipes { left: calc(var(--u) * 14.6); top: calc(var(--u) * 48.2); } #t-recipes .ico { background: linear-gradient(#c58cff, #7a3ad6); }
+#t-quests .bang { position: absolute; right: calc(var(--u) * -1.2); top: calc(var(--u) * -1.2); width: calc(var(--u) * 3.6); height: calc(var(--u) * 3.6); border-radius: 50%; background: #e8222c; border: calc(var(--u) * .3) solid #fff; display: grid; place-items: center; font-size: calc(var(--u) * 2.4); animation: pulse 1s infinite; }
+#t-quests .bang.hide { display: none; }
+#xp .ttl { display: block; font-size: calc(var(--u) * 2.1); margin-top: calc(var(--u) * .2); color: #ffe27a; white-space: nowrap; }
+
+/* grade pops, countdown, urgent clock */
+#pops { position: absolute; left: 50%; top: 38%; width: 0; height: 0; pointer-events: none; }
+.pop { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); white-space: nowrap; font-size: calc(var(--u) * 7); color: #fff; animation: cyc-popin .9s ease-out forwards; }
+.pop.perf { color: #ffe27a; font-size: calc(var(--u) * 8.5); }
+.pop.good { color: #8affa0; }
+.pop.miss { color: #ff7a7a; font-size: calc(var(--u) * 5.5); }
+@keyframes cyc-popin { 0% { opacity: 0; transform: translate(-50%, -50%) scale(.4) rotate(-6deg); } 18% { opacity: 1; transform: translate(-50%, -50%) scale(1.25) rotate(3deg); } 35% { transform: translate(-50%, -50%) scale(1); } 100% { opacity: 0; transform: translate(-50%, -140%) scale(1); } }
+#count { position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%); font-size: calc(var(--u) * 22); color: #ff4a4a; opacity: 0; pointer-events: none; }
+#count.go { animation: cyc-countin .95s ease-out forwards; }
+@keyframes cyc-countin { 0% { opacity: 0; transform: translate(-50%, -50%) scale(2); } 15% { opacity: .95; transform: translate(-50%, -50%) scale(1); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(.85); } }
+#stagebar.urgent .pill { background: linear-gradient(#e0343a, #8a1218); animation: pulse .5s infinite; }
+#stagebar.urgent .pill #sb-time { color: #fff; }
+.mgp { --needle: #fff; }
+.mgbar .nd { background: var(--needle); box-shadow: 0 0 calc(var(--u) * 1) var(--needle); }
+
+/* side card: holding-room taste test / veggie catch, balcony veggie catch */
+#side { position: absolute; right: calc(var(--u) * 2); bottom: calc(var(--u) * 24); width: min(46vw, calc(var(--u) * 46)); display: none; pointer-events: auto; padding: calc(var(--u) * 2); background: linear-gradient(#3a4a96, #26307a); border: calc(var(--u) * .45) solid #141b46; border-radius: calc(var(--u) * 2); box-shadow: 0 calc(var(--u) * .6) 0 rgba(0,0,0,.4); color: #fff; touch-action: none; }
+#side.show { display: block; animation: pop .2s; }
+#side .sh { font-size: calc(var(--u) * 2.6); text-align: center; margin-bottom: calc(var(--u) * 1); padding: 0 calc(var(--u) * 4); }
+#side .sx { position: absolute; right: calc(var(--u) * .4); top: calc(var(--u) * .2); min-width: 44px; min-height: 44px; background: none; border: 0; color: #fff; font-size: calc(var(--u) * 3); cursor: pointer; }
+#side .opts { display: grid; grid-template-columns: 1fr 1fr; gap: calc(var(--u) * 1); }
+#side .opts button { min-height: 44px; font-family: inherit; font-weight: 600; font-size: calc(var(--u) * 2.3); border-radius: calc(var(--u) * 1.2); border: calc(var(--u) * .3) solid #141b46; background: linear-gradient(#ffd23a, #ff9a00); color: #3a2400; cursor: pointer; }
+#side .opts button.ok { background: linear-gradient(#a6ff2e, #52d400); }
+#side .opts button.no { background: linear-gradient(#ff7a7a, #e0343a); color: #fff; }
+#side .clue { font-size: calc(var(--u) * 3); text-align: center; color: #ffe27a; margin-bottom: calc(var(--u) * 1.2); }
+#side .catch { position: relative; height: calc(var(--u) * 32); min-height: 160px; border-radius: calc(var(--u) * 1.4); background: linear-gradient(#bfe6ff, #eaf6ff); overflow: hidden; cursor: ew-resize; }
+#side .catch .f { position: absolute; font-size: calc(var(--u) * 4.4); transform: translate(-50%, -50%); pointer-events: none; }
+#side .catch .bowl { position: absolute; bottom: calc(var(--u) * .8); width: calc(var(--u) * 10); height: calc(var(--u) * 4.6); transform: translateX(-50%); border-radius: 0 0 50% 50%; background: linear-gradient(#ff8a3a, #c84a10); border: calc(var(--u) * .3) solid #6a2a00; pointer-events: none; }
+#side .srow { display: flex; justify-content: space-between; font-size: calc(var(--u) * 2.3); margin-top: calc(var(--u) * .8); }
+#side .go { font-size: calc(var(--u) * 3); padding: calc(var(--u) * .6) calc(var(--u) * 3); }
+@media (max-width: 700px), (max-height: 500px) { #side { right: calc(var(--u) * 1); width: min(60vw, 340px); bottom: calc(var(--u) * 20); } }
+
+/* panels: lessons / quests / recipe book / calendar / shop slots */
+.card .stars { font-size: calc(var(--u) * 2.6); letter-spacing: calc(var(--u) * .3); color: #ffd23a; }
+.card.locked { opacity: .55; filter: grayscale(.6); }
+.card .lvreq { font-size: calc(var(--u) * 1.9); color: #ffb0b0; }
+.card .tag { font-size: calc(var(--u) * 1.8); color: #9ad0ff; }
+.pnote { grid-column: 1 / -1; text-align: center; font-size: calc(var(--u) * 2); color: #cfd8ff; font-weight: 500; }
+.pnote b { color: #ffe27a; }
+.ptabs { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: calc(var(--u) * .8); justify-content: center; }
+.ptabs button { min-height: 44px; padding: 0 calc(var(--u) * 2); font-family: inherit; font-weight: 600; font-size: calc(var(--u) * 2.2); border-radius: 99px; border: calc(var(--u) * .3) solid #141b46; background: #1c2460; color: #fff; cursor: pointer; }
+.ptabs button.on { background: linear-gradient(#ffd23a, #ff9a00); color: #3a2400; }
+.cal { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(7, 1fr); gap: calc(var(--u) * .8); }
+.cal .d { padding: calc(var(--u) * 1) calc(var(--u) * .4); border-radius: calc(var(--u) * 1.2); background: #1c2460; text-align: center; font-size: calc(var(--u) * 2); border: calc(var(--u) * .3) solid #141b46; }
+.cal .d.got { background: #2f7a3a; }
+.cal .d.today { border-color: #ffd23a; box-shadow: 0 0 calc(var(--u) * 1.2) #ffd23a; }
+.cal .d b { display: block; font-size: calc(var(--u) * 2.6); color: #ffd23a; }
+
+/* results screen extras */
+.res .photo { display: block; width: 100%; max-width: calc(var(--u) * 30); margin: 0 auto calc(var(--u) * 1); border-radius: calc(var(--u) * 1.4); border: calc(var(--u) * .4) solid #fff; box-shadow: 0 calc(var(--u) * .6) 0 rgba(0,0,0,.35); transform: rotate(-2deg); }
+.res .chips { display: flex; flex-wrap: wrap; gap: calc(var(--u) * .8); justify-content: center; margin: calc(var(--u) * .8) 0; }
+.res .chips span { padding: calc(var(--u) * .5) calc(var(--u) * 1.4); border-radius: 99px; background: #1c2460; font-size: calc(var(--u) * 2); }
+.res .chips span.g { background: #2f7a3a; } .res .chips span.r { background: #8a1f24; } .res .chips span.y { background: #8a6a10; }
+.res .rival { font-size: calc(var(--u) * 2.3); color: #ffe27a; margin: calc(var(--u) * .4) 0; }
+.res .votes { font-size: calc(var(--u) * 3.4); letter-spacing: calc(var(--u) * 1); }
+
+/* level-up / unlock splash */
+#lvup { position: absolute; left: 50%; top: 30%; transform: translate(-50%, -50%); text-align: center; pointer-events: none; opacity: 0; }
+#lvup.go { animation: cyc-lvup 2.6s ease-out forwards; }
+#lvup .a { font-size: calc(var(--u) * 9); color: #ffe27a; }
+#lvup .b { font-size: calc(var(--u) * 3.4); color: #fff; }
+@keyframes cyc-lvup { 0% { opacity: 0; transform: translate(-50%, -50%) scale(.5); } 12% { opacity: 1; transform: translate(-50%, -50%) scale(1.15); } 22% { transform: translate(-50%, -50%) scale(1); } 80% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%, -70%); } }
+
+/* the holding-room mystery vote sits right of the second tile column */
+#vote { left: calc(var(--u) * 27); }
